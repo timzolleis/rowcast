@@ -5,8 +5,9 @@ import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
 import { PgSyncStorage } from "../src/server/pg-sync-storage.ts"
 import { SyncStorage } from "../src/server/sync-storage.ts"
+import { SyncWake } from "../src/server/sync-wake.ts"
 import type { ClientWrite } from "../src/server/sync-storage.ts"
-import { firstSyncVersion, SyncVersion } from "../src/server/sync-version.ts"
+import { firstSyncVersion, SyncVersion } from "../src/sync-version.ts"
 
 class WriteRolledBack extends Data.TaggedError("WriteRolledBack")<{}> {}
 
@@ -14,7 +15,9 @@ const notesForOrganizationOne = { view: { name: "Notes" }, audience: { key: "org
 const membersForOrganizationOne = { view: { name: "Members" }, audience: { key: "org_1" } }
 const clientId = "client_1"
 
-const TestLayer = PgSyncStorage.layer.pipe(Layer.provideMerge(PgliteClient.layer()))
+const TestLayer = PgSyncStorage.layer.pipe(
+  Layer.provideMerge(Layer.mergeAll(PgliteClient.layer(), SyncWake.layerMemory)),
+)
 
 const reset = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient

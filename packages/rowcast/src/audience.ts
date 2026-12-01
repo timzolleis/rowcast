@@ -1,9 +1,8 @@
-import { Context, Data, Effect, Layer } from "effect"
-import type { Schema } from "effect"
+import { Array, Context, Effect, Layer, Option, Schema } from "effect"
 
 export type SyncMode = "eager" | "on-demand"
 
-export type AudienceKeyFields = Readonly<Record<string, Schema.Schema<string | number>>>
+export type AudienceKeyFields = Readonly<Record<string, Schema.Codec<string | number, string | number>>>
 
 export type AudienceKey<Fields extends AudienceKeyFields> = { readonly [Field in keyof Fields]: Fields[Field]["Type"] }
 
@@ -13,10 +12,6 @@ export type AudienceValue<Name extends string, Fields extends AudienceKeyFields>
 }
 
 export type TaggedEvent = { readonly _tag: string }
-
-export class AudienceAccessDenied extends Data.TaggedError("AudienceAccessDenied")<{
-  readonly audienceKey: string
-}> {}
 
 export type EagerAudienceDefinition<Value, Requires> = {
   readonly list: Effect.Effect<ReadonlyArray<Value>, never, Requires>
@@ -31,12 +26,15 @@ export type AudienceDefinition<Mode extends SyncMode, Value, Requires, AccessErr
   ? EagerAudienceDefinition<Value, Requires>
   : OnDemandAudienceDefinition<Value, Requires, AccessError>
 
-export type AudienceImplementation<Mode extends SyncMode, Value, Requires> = AudienceDefinition<
-  Mode,
-  Value,
-  Requires,
-  AudienceAccessDenied
->
+export type HeldAudiences<Value> = {
+  readonly held: ReadonlyArray<Value>
+  readonly refusedKeys: ReadonlyArray<string>
+}
+
+export type AudienceImplementation<Value, Requires> = {
+  readonly heldAudiences: (watchedKeys: ReadonlyArray<string>) => Effect.Effect<HeldAudiences<Value>, never, Requires>
+  readonly refreshOn: ReadonlyArray<Schema.Schema<TaggedEvent>>
+}
 
 export type AudienceRequirement<Options> = Options extends { readonly requires: infer Requires } ? Requires : never
 
@@ -49,12 +47,13 @@ export interface AudienceClass<
 > extends Context.ServiceClass<
   Self,
   `rowcast/Audience/${Name}`,
-  AudienceImplementation<Mode, AudienceValue<Name, Fields>, Requires>
+  AudienceImplementation<AudienceValue<Name, Fields>, Requires>
 > {
   readonly audienceName: Name
   readonly syncMode: Mode
   readonly keyFields: Fields
   readonly make: (key: AudienceKey<Fields>) => AudienceValue<Name, Fields>
+  readonly decodeKey: (keyText: string) => Option.Option<AudienceValue<Name, Fields>>
   readonly toLayer: <AccessError, BuildError, BuildRequires>(
     build: Effect.Effect<
       AudienceDefinition<Mode, AudienceValue<Name, Fields>, Requires, AccessError>,
@@ -72,33 +71,44 @@ export type AnyAudienceClass = {
 
 export type AudienceClassValue<Class extends AnyAudienceClass> = ReturnType<Class["make"]>
 
-const audienceKeyText = (input: {
-  readonly audienceName: string
-  readonly keyValues: ReadonlyArray<string | number>
-}) => [input.audienceName, ...input.keyValues.map((keyValue) => encodeURIComponent(String(keyValue)))].join(":")
+const keySeparator = ":"
 
-const refusingOnAccessError = <Mode extends SyncMode, Value extends { readonly key: string }, Requires, AccessError>(
-  syncMode: Mode,
-  definition: AudienceDefinition<Mode, Value, Requires, AccessError>,
-): AudienceImplementation<Mode, Value, Requires> => {
-  if (syncMode === "eager") {
-    // SAFETY: an eager definition has no access error, so it is already the implementation.
-    return definition as AudienceImplementation<Mode, Value, Requires>
+const implementationFromDefinition = <
+  Mode extends SyncMode,
+  Value extends { readonly key: string },
+  Requires,
+  AccessError,
+>(input: {
+  readonly syncMode: Mode
+  readonly definition: AudienceDefinition<Mode, Value, Requires, AccessError>
+  readonly decodeKey: (keyText: string) => Option.Option<Value>
+}): AudienceImplementation<Value, Requires> => {
+  if (input.syncMode === "eager") {
+    // SAFETY: the sync mode is "eager", so the definition is the eager one.
+    const eagerDefinition = input.definition as EagerAudienceDefinition<Value, Requires>
+
+    return {
+      heldAudiences: () => Effect.map(eagerDefinition.list, (held) => ({ held, refusedKeys: [] })),
+      refreshOn: eagerDefinition.refreshOn,
+    }
   }
 
   // SAFETY: the sync mode is "on-demand", so the definition is the on-demand one.
-  const onDemandDefinition = definition as OnDemandAudienceDefinition<Value, Requires, AccessError>
+  const onDemandDefinition = input.definition as OnDemandAudienceDefinition<Value, Requires, AccessError>
 
-  const implementation: OnDemandAudienceDefinition<Value, Requires, AudienceAccessDenied> = {
-    ensureAccess: (audience) =>
-      Effect.mapError(
-        onDemandDefinition.ensureAccess(audience),
-        () => new AudienceAccessDenied({ audienceKey: audience.key }),
+  return {
+    heldAudiences: (watchedKeys) =>
+      Effect.map(
+        Effect.partition(Array.getSomes(watchedKeys.map(input.decodeKey)), (audience) =>
+          Effect.mapBoth(onDemandDefinition.ensureAccess(audience), {
+            onFailure: () => audience.key,
+            onSuccess: () => audience,
+          }),
+        ),
+        ([held, refusedKeys]) => ({ held, refusedKeys }),
       ),
+    refreshOn: [],
   }
-
-  // SAFETY: the sync mode is "on-demand", so the implementation is the on-demand one.
-  return implementation as AudienceImplementation<Mode, Value, Requires>
 }
 
 const Service =
@@ -111,7 +121,7 @@ const Service =
 
     type Requires = AudienceRequirement<Options>
 
-    const audienceService = Context.Service<Self, AudienceImplementation<Mode, Value, Requires>>()(
+    const audienceService = Context.Service<Self, AudienceImplementation<Value, Requires>>()(
       `rowcast/Audience/${audienceName}`,
     )
 
@@ -120,23 +130,54 @@ const Service =
     const make = (key: AudienceKey<Fields>): Value => ({
       ...key,
       audienceName,
-      key: audienceKeyText({
-        audienceName,
-        keyValues: fieldNames.map((fieldName): string | number => key[fieldName] ?? ""),
-      }),
+      key: [audienceName, ...fieldNames.map((fieldName) => encodeURIComponent(String(key[fieldName] ?? "")))].join(
+        keySeparator,
+      ),
     })
+
+    const decodeKeyValue = (fieldName: string, keyPart: string): Option.Option<string | number> => {
+      const fieldSchema = definition.key[fieldName]
+
+      if (fieldSchema === undefined) return Option.none()
+
+      const decodeField = Schema.decodeUnknownOption(fieldSchema)
+
+      return Option.orElse(decodeField(decodeURIComponent(keyPart)), () => decodeField(Number(keyPart)))
+    }
+
+    const decodeKey = (keyText: string): Option.Option<Value> => {
+      const [keyAudienceName, ...keyParts] = keyText.split(keySeparator)
+
+      if (keyAudienceName !== audienceName || keyParts.length !== fieldNames.length) return Option.none()
+
+      const keyValues = Option.all(
+        fieldNames.map((fieldName, fieldIndex) => decodeKeyValue(fieldName, keyParts[fieldIndex] ?? "")),
+      )
+
+      return Option.map(keyValues, (values) =>
+        // SAFETY: each value was decoded with its own field's schema, in field order.
+        make(
+          Object.fromEntries(
+            fieldNames.map((fieldName, fieldIndex) => [fieldName, values[fieldIndex]]),
+          ) as AudienceKey<Fields>,
+        ),
+      )
+    }
 
     return Object.assign(audienceService, {
       audienceName,
       syncMode: definition.syncMode,
       keyFields: definition.key,
       make,
+      decodeKey,
       toLayer: <AccessError, BuildError, BuildRequires>(
         build: Effect.Effect<AudienceDefinition<Mode, Value, Requires, AccessError>, BuildError, BuildRequires>,
       ) =>
         Layer.effect(
           audienceService,
-          Effect.map(build, (audienceDefinition) => refusingOnAccessError(definition.syncMode, audienceDefinition)),
+          Effect.map(build, (audienceDefinition) =>
+            implementationFromDefinition({ syncMode: definition.syncMode, definition: audienceDefinition, decodeKey }),
+          ),
         ),
     })
   }

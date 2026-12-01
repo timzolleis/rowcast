@@ -6,7 +6,8 @@ import { Client } from "pg"
 import { describe } from "vitest"
 import { PgSyncStorage } from "../src/server/pg-sync-storage.ts"
 import { SyncStorage } from "../src/server/sync-storage.ts"
-import { SyncVersion } from "../src/server/sync-version.ts"
+import { SyncWake } from "../src/server/sync-wake.ts"
+import { SyncVersion } from "../src/sync-version.ts"
 
 const postgresUrl = process.env.SYNC_TEST_POSTGRES_URL
 const notesForOrganizationOne = { view: { name: "Notes" }, audience: { key: "org_1" } }
@@ -40,7 +41,7 @@ const TestPostgres = Layer.unwrap(
   }),
 )
 
-const TestLayer = PgSyncStorage.layer.pipe(Layer.provideMerge(TestPostgres))
+const TestLayer = PgSyncStorage.layer.pipe(Layer.provideMerge(Layer.mergeAll(TestPostgres, SyncWake.layerMemory)))
 
 const noteIdAt = (noteIndex: number) => `note_${String(noteIndex).padStart(3, "0")}`
 

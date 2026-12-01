@@ -1,0 +1,259 @@
+import { PgliteClient } from "@effect/sql-pglite"
+import { expect, layer } from "@effect/vitest"
+import { Effect, Layer, Option, Queue, Ref, Stream } from "effect"
+import { SqlClient } from "effect/sql"
+import { CurrentClientWrite } from "../src/rowcast.ts"
+import { PgSyncStorage } from "../src/server/pg-sync-storage.ts"
+import { SyncStorage } from "../src/server/sync-storage.ts"
+import { SyncWake } from "../src/server/sync-wake.ts"
+import type { SyncMessage, SyncRequest } from "../src/sync-message.ts"
+import { SyncVersion } from "../src/sync-version.ts"
+import {
+  AppStore,
+  AppSync,
+  BatchAudienceLayer,
+  CurrentUser,
+  DocumentsLayer,
+  NotesLayer,
+  NoteWrittenEvent,
+  OrganizationAudienceLayer,
+} from "./fixtures/notes-app.ts"
+
+const TestLayer = Layer.mergeAll(
+  NotesLayer,
+  DocumentsLayer,
+  OrganizationAudienceLayer,
+  BatchAudienceLayer,
+  PgSyncStorage.layer,
+).pipe(Layer.provideMerge(Layer.mergeAll(PgliteClient.layer(), SyncWake.layerMemory, AppStore.layer)))
+
+const currentUser = CurrentUser.of({ userId: "user_1", organizationIds: ["org_1"], readableBatchIds: ["batch_1"] })
+
+const emptyRequest: SyncRequest = {
+  clientId: "client_1",
+  cursors: [],
+  watchedAudienceKeys: [],
+  unconfirmedWriteIds: [],
+}
+
+const reset = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient
+  const appStore = yield* AppStore
+
+  yield* PgSyncStorage.createTables
+
+  yield* sql`truncate sync_pending_changes, sync_version_counters, sync_row_versions, sync_write_rows,
+    sync_finished_writes`.pipe(Effect.orDie)
+
+  yield* Ref.set(appStore.notes, [])
+  yield* Ref.set(appStore.documents, [])
+})
+
+const writeNote = (note: { readonly noteId: string; readonly title: string }) =>
+  Effect.gen(function* () {
+    const appStore = yield* AppStore
+
+    yield* Ref.update(appStore.notes, (storedNotes) => [
+      ...storedNotes.filter((storedNote) => storedNote.noteId !== note.noteId),
+      { ...note, organizationId: "org_1" },
+    ])
+
+    yield* AppSync.publish(NoteWrittenEvent.make({ organizationId: "org_1", noteId: note.noteId }))
+  })
+
+const deleteNote = (noteId: string) =>
+  Effect.gen(function* () {
+    const appStore = yield* AppStore
+
+    yield* Ref.update(appStore.notes, (storedNotes) => storedNotes.filter((storedNote) => storedNote.noteId !== noteId))
+    yield* AppSync.publish(NoteWrittenEvent.make({ organizationId: "org_1", noteId }))
+  })
+
+const firstMessages = (request: SyncRequest, messageCount: number) =>
+  AppSync.stream(request).pipe(
+    Stream.take(messageCount),
+    Stream.runCollect,
+    Effect.provideService(CurrentUser, currentUser),
+  )
+
+const notesCursor = (cursor: number) => ({
+  viewName: "Notes",
+  audienceKey: "Organization:org_1",
+  cursor: SyncVersion.make(cursor),
+})
+
+layer(TestLayer)("Rowcast.stream", (it) => {
+  it.effect("a client without a cursor gets the rows in pages, the cursor on the last page", () =>
+    Effect.gen(function* () {
+      yield* reset
+      yield* writeNote({ noteId: "note_1", title: "One" })
+      yield* writeNote({ noteId: "note_2", title: "Two" })
+      yield* writeNote({ noteId: "note_3", title: "Three" })
+
+      expect(yield* firstMessages(emptyRequest, 2)).toMatchObject([
+        {
+          viewName: "Notes",
+          audienceKey: "Organization:org_1",
+          cursor: 0,
+          resets: true,
+          changed: [
+            { id: "note_1", row: { noteId: "note_1", title: "One" } },
+            { id: "note_2", row: { noteId: "note_2", title: "Two" } },
+          ],
+          removedIds: [],
+          confirmedWriteIds: [],
+        },
+        {
+          viewName: "Notes",
+          audienceKey: "Organization:org_1",
+          cursor: 3,
+          resets: false,
+          changed: [{ id: "note_3", row: { noteId: "note_3", title: "Three" } }],
+          removedIds: [],
+          confirmedWriteIds: [],
+        },
+      ])
+    }),
+  )
+
+  it.effect("an audience without rows gets one empty frame that resets it", () =>
+    Effect.gen(function* () {
+      yield* reset
+
+      expect(yield* firstMessages(emptyRequest, 1)).toMatchObject([
+        { viewName: "Notes", cursor: 0, resets: true, changed: [] },
+      ])
+    }),
+  )
+
+  it.effect("a client with a cursor gets only what changed after it, removed rows as ids", () =>
+    Effect.gen(function* () {
+      yield* reset
+      yield* writeNote({ noteId: "note_1", title: "One" })
+      yield* writeNote({ noteId: "note_2", title: "Two" })
+      yield* writeNote({ noteId: "note_2", title: "Two, edited" })
+      yield* deleteNote("note_1")
+
+      expect(yield* firstMessages({ ...emptyRequest, cursors: [notesCursor(2)] }, 1)).toMatchObject([
+        {
+          viewName: "Notes",
+          audienceKey: "Organization:org_1",
+          cursor: 4,
+          resets: false,
+          changed: [{ id: "note_2", row: { noteId: "note_2", title: "Two, edited" } }],
+          removedIds: ["note_1"],
+          confirmedWriteIds: [],
+        },
+      ])
+    }),
+  )
+
+  it.effect("a change published while the stream is open arrives on it", () =>
+    Effect.gen(function* () {
+      yield* reset
+
+      const messages = yield* Queue.unbounded<SyncMessage>()
+
+      yield* Effect.forkScoped(
+        Stream.runForEach(AppSync.stream(emptyRequest), (message) => Queue.offer(messages, message)).pipe(
+          Effect.provideService(CurrentUser, currentUser),
+        ),
+      )
+
+      expect(yield* Queue.take(messages)).toMatchObject({ cursor: 0, resets: true, changed: [] })
+
+      yield* writeNote({ noteId: "note_1", title: "One" })
+
+      expect(yield* Queue.take(messages)).toMatchObject({
+        cursor: 1,
+        resets: false,
+        changed: [{ id: "note_1", row: { noteId: "note_1", title: "One" } }],
+      })
+    }).pipe(Effect.scoped),
+  )
+
+  it.effect("a client's own write is confirmed in the frame that brings its row", () =>
+    Effect.gen(function* () {
+      yield* reset
+      yield* writeNote({ noteId: "note_1", title: "One" })
+
+      yield* writeNote({ noteId: "note_1", title: "One, renamed" }).pipe(
+        Effect.provideService(CurrentClientWrite, Option.some({ clientId: "client_1", writeId: "write_1" })),
+      )
+
+      expect(yield* firstMessages({ ...emptyRequest, cursors: [notesCursor(1)] }, 1)).toMatchObject([
+        { cursor: 2, confirmedWriteIds: ["write_1"] },
+      ])
+    }),
+  )
+
+  it.effect("a watched audience the user may access is loaded, one it may not is refused", () =>
+    Effect.gen(function* () {
+      yield* reset
+
+      const appStore = yield* AppStore
+
+      yield* Ref.set(appStore.documents, [{ batchId: "batch_1", documentId: "document_1", text: "Invoice" }])
+
+      const messages = yield* firstMessages(
+        { ...emptyRequest, watchedAudienceKeys: ["Batch:batch_1", "Batch:batch_2"] },
+        3,
+      )
+
+      expect(messages).toMatchObject([
+        { audienceKey: "Batch:batch_2" },
+        { viewName: "Notes", audienceKey: "Organization:org_1" },
+        {
+          viewName: "Documents",
+          audienceKey: "Batch:batch_1",
+          changed: [{ id: "document_1", row: { documentId: "document_1", text: "Invoice" } }],
+        },
+      ])
+    }),
+  )
+
+  it.effect("a cursor for an audience the client no longer holds is dropped", () =>
+    Effect.gen(function* () {
+      yield* reset
+
+      const messages = yield* firstMessages(
+        {
+          ...emptyRequest,
+          cursors: [{ viewName: "Notes", audienceKey: "Organization:org_9", cursor: SyncVersion.make(5) }],
+        },
+        1,
+      )
+
+      expect(messages).toMatchObject([{ viewName: "Notes", audienceKey: "Organization:org_9" }])
+    }),
+  )
+
+  it.effect("a reconnecting client learns which of its unconfirmed writes finished", () =>
+    Effect.gen(function* () {
+      yield* reset
+
+      const syncStorage = yield* SyncStorage
+
+      yield* writeNote({ noteId: "note_1", title: "One" }).pipe(
+        Effect.provideService(CurrentClientWrite, Option.some({ clientId: "client_1", writeId: "write_1" })),
+      )
+
+      yield* syncStorage.recordFinishedWrite({ clientId: "client_1", writeId: "write_1" })
+      yield* syncStorage.recordFinishedWrite({ clientId: "client_1", writeId: "write_2" })
+
+      const messages = yield* firstMessages(
+        { ...emptyRequest, unconfirmedWriteIds: ["write_1", "write_2", "write_3"] },
+        1,
+      )
+
+      expect(messages).toMatchObject([
+        {
+          writes: [
+            { writeId: "write_1", changedViewAudiences: [{ viewName: "Notes", audienceKey: "Organization:org_1" }] },
+            { writeId: "write_2", changedViewAudiences: [] },
+          ],
+        },
+      ])
+    }),
+  )
+})

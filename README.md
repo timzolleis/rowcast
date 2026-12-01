@@ -256,9 +256,19 @@ Built and tested (`packages/rowcast/src`):
 - `Audience.Service`, with `make` and `toLayer` (steps 2 and 5).
 - `SyncedView.make`, with `toLayer`, `changedOn` and `changed` (steps 3 and 6).
 - `Rowcast.make(...).add(...)` and `publish` (steps 4 and 8).
+- `AppSync.stream(request)` (step 7): first load in pages, changes after a cursor, removed rows, write confirmations in the frame, watched audiences, refused and dropped audiences.
 - `SyncStorage`, the storage port, and `PgSyncStorage`, its Postgres adapter: versions assigned after commit, write confirmations, leftovers, retention.
+- `SyncWake`, which wakes open streams, with an in-memory layer for one server process.
 
-Not built: the stream, the transport helpers, `refreshOn`, `Audience.Public`, the write confirmation middleware, `SyncStorage.layerPg` as a name (today `PgSyncStorage.layer`), the client and its adapters, the demo.
+Not built:
+
+- `AppSync.rpc`, `AppSync.endpoint` and `WriteConfirmationMiddleware`.
+- `refreshOn` (an eager audience changing while a stream is open) and `Audience.Public`.
+- Finished writes sent while a stream is open (today only when it opens).
+- A minimum interval between reads, shared reads between streams, and a first load forced by an expired cursor.
+- `SyncWake` across several servers (Postgres `LISTEN`/`NOTIFY`).
+- `SyncStorage.layerPg` as a name (today `PgSyncStorage.layer`).
+- The client and its adapters, and the demo.
 
 Not designed:
 

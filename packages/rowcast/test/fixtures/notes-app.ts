@@ -1,5 +1,6 @@
-import { Context, Data, Effect, Schema } from "effect"
+import { Context, Data, Effect, Layer, Option, Ref, Schema } from "effect"
 import { Audience } from "../../src/audience.ts"
+import { RowSelection } from "../../src/row-selection.ts"
 import { Rowcast } from "../../src/rowcast.ts"
 import { SyncedView } from "../../src/synced-view.ts"
 
@@ -56,7 +57,37 @@ export const Documents = SyncedView.make("Documents", {
   id: (document) => document.documentId,
 })
 
-export const AppSync = Rowcast.make("AppSync").add(Notes).add(Documents)
+export const AppSync = Rowcast.make("AppSync", { pageSize: 2 }).add(Notes).add(Documents)
+
+export type StoredNote = typeof Note.Type & { readonly organizationId: string }
+
+export type StoredDocument = typeof Document.Type & { readonly batchId: string }
+
+export class AppStore extends Context.Service<
+  AppStore,
+  { readonly notes: Ref.Ref<ReadonlyArray<StoredNote>>; readonly documents: Ref.Ref<ReadonlyArray<StoredDocument>> }
+>()("test/AppStore") {
+  static readonly layer = Layer.effect(
+    AppStore,
+    Effect.gen(function* () {
+      return AppStore.of({
+        notes: yield* Ref.make<ReadonlyArray<StoredNote>>([]),
+        documents: yield* Ref.make<ReadonlyArray<StoredDocument>>([]),
+      })
+    }),
+  )
+}
+
+const selectedIds = (sortedIds: ReadonlyArray<string>, selection: RowSelection) =>
+  RowSelection.$match(selection, {
+    RowsWithIds: ({ ids }) => sortedIds.filter((sortedId) => ids.includes(sortedId)),
+    RowsPage: ({ lastId, limit }) =>
+      sortedIds
+        .filter((sortedId) =>
+          Option.match(lastId, { onNone: () => true, onSome: (pageLastId) => sortedId > pageLastId }),
+        )
+        .slice(0, limit),
+  })
 
 export const OrganizationAudienceLayer = OrganizationAudience.toLayer(
   Effect.succeed({
@@ -83,24 +114,55 @@ export const BatchAudienceLayer = BatchAudience.toLayer(
 )
 
 export const NotesLayer = Notes.toLayer(
-  Effect.succeed({
-    list: ({ audience }) => Effect.succeed([{ noteId: "note_1", title: `A note in ${audience.organizationId}` }]),
-    changes: [
-      Notes.changedOn(NoteWrittenEvent, (event) => ({
-        audience: OrganizationAudience.make({ organizationId: event.organizationId }),
-        ids: [event.noteId],
-      })),
-      Notes.changedOn(NoteMovedEvent, (event) => [
-        { audience: OrganizationAudience.make({ organizationId: event.previousOrganizationId }), ids: [event.noteId] },
-        { audience: OrganizationAudience.make({ organizationId: event.organizationId }), ids: [event.noteId] },
-      ]),
-    ],
+  Effect.gen(function* () {
+    const appStore = yield* AppStore
+
+    return {
+      list: ({ audience, selection }) =>
+        Effect.map(Ref.get(appStore.notes), (storedNotes) => {
+          const audienceNotes = storedNotes.filter((note) => note.organizationId === audience.organizationId)
+          const noteIds = selectedIds(audienceNotes.map((note) => note.noteId).toSorted(), selection)
+
+          return noteIds.flatMap((noteId) =>
+            audienceNotes
+              .filter((note) => note.noteId === noteId)
+              .map((note) => ({ noteId: note.noteId, title: note.title })),
+          )
+        }),
+      changes: [
+        Notes.changedOn(NoteWrittenEvent, (event) => ({
+          audience: OrganizationAudience.make({ organizationId: event.organizationId }),
+          ids: [event.noteId],
+        })),
+        Notes.changedOn(NoteMovedEvent, (event) => [
+          {
+            audience: OrganizationAudience.make({ organizationId: event.previousOrganizationId }),
+            ids: [event.noteId],
+          },
+          { audience: OrganizationAudience.make({ organizationId: event.organizationId }), ids: [event.noteId] },
+        ]),
+      ],
+    }
   }),
 )
 
 export const DocumentsLayer = Documents.toLayer(
-  Effect.succeed({
-    list: () => Effect.succeed([]),
-    changes: [],
+  Effect.gen(function* () {
+    const appStore = yield* AppStore
+
+    return {
+      list: ({ audience, selection }) =>
+        Effect.map(Ref.get(appStore.documents), (storedDocuments) => {
+          const batchDocuments = storedDocuments.filter((document) => document.batchId === audience.batchId)
+          const documentIds = selectedIds(batchDocuments.map((document) => document.documentId).toSorted(), selection)
+
+          return documentIds.flatMap((documentId) =>
+            batchDocuments
+              .filter((document) => document.documentId === documentId)
+              .map((document) => ({ documentId: document.documentId, text: document.text })),
+          )
+        }),
+      changes: [],
+    }
   }),
 )

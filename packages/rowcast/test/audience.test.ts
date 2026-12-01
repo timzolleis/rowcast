@@ -1,6 +1,5 @@
 import { expect, layer } from "@effect/vitest"
-import { Effect, Layer } from "effect"
-import { AudienceAccessDenied } from "../src/audience.ts"
+import { Effect, Layer, Option } from "effect"
 import {
   BatchAudience,
   BatchAudienceLayer,
@@ -38,37 +37,51 @@ layer(Layer.mergeAll(OrganizationAudienceLayer, BatchAudienceLayer))("Audience",
     }),
   )
 
-  it.effect("an eager audience lists what the current user holds", () =>
+  it.effect("a key text decodes to the audience value it came from", () =>
+    Effect.sync(() => {
+      const organizationAudience = OrganizationAudience.make({ organizationId: "org:1" })
+
+      expect(OrganizationAudience.decodeKey(organizationAudience.key)).toEqual(Option.some(organizationAudience))
+      expect(OrganizationAudience.decodeKey("Batch:batch_1")).toEqual(Option.none())
+    }),
+  )
+
+  it.effect("an eager audience holds what the current user's list says", () =>
     Effect.gen(function* () {
       const organizationAudience = yield* OrganizationAudience
-      const heldAudiences = yield* organizationAudience.list.pipe(Effect.provideService(CurrentUser, currentUser))
 
-      expect(heldAudiences.map((heldAudience) => heldAudience.key)).toEqual([
-        "Organization:org_1",
-        "Organization:org_2",
-      ])
-    }),
-  )
-
-  it.effect("an on-demand audience lets a client watch what it may access", () =>
-    Effect.gen(function* () {
-      const batchAudience = yield* BatchAudience
-
-      yield* batchAudience
-        .ensureAccess(BatchAudience.make({ batchId: "batch_1" }))
+      const { held, refusedKeys } = yield* organizationAudience
+        .heldAudiences([])
         .pipe(Effect.provideService(CurrentUser, currentUser))
+
+      expect(held.map((heldAudience) => heldAudience.key)).toEqual(["Organization:org_1", "Organization:org_2"])
+      expect(refusedKeys).toEqual([])
     }),
   )
 
-  it.effect("an on-demand audience refuses when ensureAccess fails", () =>
+  it.effect("an on-demand audience holds a watched audience the user may access", () =>
     Effect.gen(function* () {
       const batchAudience = yield* BatchAudience
 
-      const refusal = yield* batchAudience
-        .ensureAccess(BatchAudience.make({ batchId: "batch_2" }))
-        .pipe(Effect.provideService(CurrentUser, currentUser), Effect.flip)
+      const { held, refusedKeys } = yield* batchAudience
+        .heldAudiences(["Batch:batch_1", "Organization:org_1"])
+        .pipe(Effect.provideService(CurrentUser, currentUser))
 
-      expect(refusal).toEqual(new AudienceAccessDenied({ audienceKey: "Batch:batch_2" }))
+      expect(held.map((heldAudience) => heldAudience.key)).toEqual(["Batch:batch_1"])
+      expect(refusedKeys).toEqual([])
+    }),
+  )
+
+  it.effect("an on-demand audience refuses a watched audience when ensureAccess fails", () =>
+    Effect.gen(function* () {
+      const batchAudience = yield* BatchAudience
+
+      const { held, refusedKeys } = yield* batchAudience
+        .heldAudiences(["Batch:batch_1", "Batch:batch_2"])
+        .pipe(Effect.provideService(CurrentUser, currentUser))
+
+      expect(held.map((heldAudience) => heldAudience.key)).toEqual(["Batch:batch_1"])
+      expect(refusedKeys).toEqual(["Batch:batch_2"])
     }),
   )
 })

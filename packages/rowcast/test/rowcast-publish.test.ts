@@ -5,8 +5,10 @@ import { SqlClient } from "effect/sql"
 import { CurrentClientWrite } from "../src/rowcast.ts"
 import { PgSyncStorage } from "../src/server/pg-sync-storage.ts"
 import { SyncStorage } from "../src/server/sync-storage.ts"
-import { SyncVersion } from "../src/server/sync-version.ts"
+import { SyncWake } from "../src/server/sync-wake.ts"
+import { SyncVersion } from "../src/sync-version.ts"
 import {
+  AppStore,
   AppSync,
   DocumentsLayer,
   MemberAddedEvent,
@@ -19,7 +21,7 @@ import {
 const organizationOne = OrganizationAudience.make({ organizationId: "org_1" })
 
 const TestLayer = Layer.mergeAll(NotesLayer, DocumentsLayer, PgSyncStorage.layer).pipe(
-  Layer.provideMerge(PgliteClient.layer()),
+  Layer.provideMerge(Layer.mergeAll(PgliteClient.layer(), SyncWake.layerMemory, AppStore.layer)),
 )
 
 const reset = Effect.gen(function* () {

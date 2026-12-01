@@ -1,6 +1,6 @@
 import { Context } from "effect"
 import type { Duration, Effect, Option } from "effect"
-import type { SyncVersion } from "./sync-version.ts"
+import type { SyncVersion } from "../sync-version.ts"
 
 export type ViewAudience = {
   readonly view: { readonly name: string }

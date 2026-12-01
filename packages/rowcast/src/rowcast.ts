@@ -1,7 +1,12 @@
-import { Context, Effect, Option } from "effect"
-import type { AnyAudienceClass, TaggedEvent } from "./audience.ts"
+import { Context, Effect, Option, Schema } from "effect"
+import type { Stream } from "effect"
+import type { AudienceClass, AudienceKeyFields, SyncMode, TaggedEvent } from "./audience.ts"
 import { SyncStorage } from "./server/sync-storage.ts"
 import type { ClientWrite } from "./server/sync-storage.ts"
+import { openSyncStream } from "./server/sync-stream.ts"
+import type { ViewReaders } from "./server/sync-stream.ts"
+import type { SyncWake } from "./server/sync-wake.ts"
+import type { SyncMessage, SyncRequest } from "./sync-message.ts"
 import { ViewChange } from "./synced-view.ts"
 import type { SyncedView, SyncedViewService, ViewChangeRoute } from "./synced-view.ts"
 
@@ -9,40 +14,96 @@ export const CurrentClientWrite = Context.Reference<Option.Option<ClientWrite>>(
   defaultValue: () => Option.none(),
 })
 
-export type RegisteredView<ViewName extends string> = {
+const defaultPageSize = 500
+
+export type RowcastOptions = { readonly pageSize: number }
+
+export type RegisteredView<ViewService, StreamRequirements> = {
   readonly name: string
-  readonly audience: AnyAudienceClass
-  readonly changeRoutes: Effect.Effect<ReadonlyArray<ViewChangeRoute>, never, SyncedViewService<ViewName>>
+  readonly changeRoutes: Effect.Effect<ReadonlyArray<ViewChangeRoute>, never, ViewService>
+  readonly readers: (
+    watchedAudienceKeys: ReadonlyArray<string>,
+  ) => Effect.Effect<ViewReaders, never, StreamRequirements>
 }
 
-export interface Rowcast<Name extends string, ViewName extends string> {
+export interface Rowcast<Name extends string, ViewService, StreamRequirements> {
   readonly name: Name
-  readonly views: ReadonlyArray<RegisteredView<ViewName>>
-  readonly add: <AddedName extends string, Audience extends AnyAudienceClass, Row>(
-    syncedView: SyncedView<AddedName, Audience, Row>,
-  ) => Rowcast<Name, ViewName | AddedName>
-  readonly publish: (
-    eventOrChange: TaggedEvent | ViewChange,
-  ) => Effect.Effect<void, never, SyncStorage | SyncedViewService<ViewName>>
+  readonly views: ReadonlyArray<RegisteredView<ViewService, StreamRequirements>>
+  readonly add: <
+    AddedName extends string,
+    AudienceSelf,
+    AudienceName extends string,
+    Fields extends AudienceKeyFields,
+    Mode extends SyncMode,
+    Requires,
+    Row,
+  >(
+    syncedView: SyncedView<AddedName, AudienceClass<AudienceSelf, AudienceName, Fields, Mode, Requires>, Row>,
+  ) => Rowcast<
+    Name,
+    ViewService | SyncedViewService<AddedName>,
+    StreamRequirements | SyncedViewService<AddedName> | AudienceSelf | Requires
+  >
+  readonly publish: (eventOrChange: TaggedEvent | ViewChange) => Effect.Effect<void, never, SyncStorage | ViewService>
+  readonly stream: (
+    request: SyncRequest,
+  ) => Stream.Stream<SyncMessage, never, StreamRequirements | SyncStorage | SyncWake>
 }
 
-const makeWithViews = <Name extends string, ViewName extends string>(
+const makeWithViews = <Name extends string, ViewService, StreamRequirements>(
   name: Name,
-  views: ReadonlyArray<RegisteredView<ViewName>>,
-): Rowcast<Name, ViewName> => ({
+  options: RowcastOptions,
+  views: ReadonlyArray<RegisteredView<ViewService, StreamRequirements>>,
+): Rowcast<Name, ViewService, StreamRequirements> => ({
   name,
   views,
-  add: <AddedName extends string, Audience extends AnyAudienceClass, Row>(
-    syncedView: SyncedView<AddedName, Audience, Row>,
-  ) =>
-    makeWithViews<Name, ViewName | AddedName>(name, [
-      ...views,
-      {
-        name: syncedView.name,
-        audience: syncedView.audience,
-        changeRoutes: Effect.map(Effect.service(syncedView.service), (viewDefinition) => viewDefinition.changes),
-      },
-    ]),
+  add: <
+    AddedName extends string,
+    AudienceSelf,
+    AudienceName extends string,
+    Fields extends AudienceKeyFields,
+    Mode extends SyncMode,
+    Requires,
+    Row,
+  >(
+    syncedView: SyncedView<AddedName, AudienceClass<AudienceSelf, AudienceName, Fields, Mode, Requires>, Row>,
+  ) => {
+    const encodeRow = Schema.encodeEffect(syncedView.row)
+
+    const addedView: RegisteredView<
+      SyncedViewService<AddedName>,
+      SyncedViewService<AddedName> | AudienceSelf | Requires
+    > = {
+      name: syncedView.name,
+      changeRoutes: Effect.map(Effect.service(syncedView.service), (viewDefinition) => viewDefinition.changes),
+      readers: (watchedAudienceKeys) =>
+        Effect.gen(function* () {
+          const audienceImplementation = yield* Effect.service(syncedView.audience)
+          const viewDefinition = yield* Effect.service(syncedView.service)
+          const { held, refusedKeys } = yield* audienceImplementation.heldAudiences(watchedAudienceKeys)
+
+          return {
+            refusedKeys,
+            readers: held.map((audience) => ({
+              view: { name: syncedView.name },
+              audience,
+              listRows: (selection) =>
+                Effect.flatMap(viewDefinition.list({ audience, selection }), (viewRows) =>
+                  Effect.forEach(viewRows, (viewRow) =>
+                    Effect.map(encodeRow(viewRow), (encodedRow) => ({ id: syncedView.id(viewRow), row: encodedRow })),
+                  ),
+                ).pipe(Effect.orDie),
+            })),
+          }
+        }),
+    }
+
+    return makeWithViews<
+      Name,
+      ViewService | SyncedViewService<AddedName>,
+      StreamRequirements | SyncedViewService<AddedName> | AudienceSelf | Requires
+    >(name, options, [...views, addedView])
+  },
   publish: (eventOrChange) =>
     Effect.gen(function* () {
       const syncStorage = yield* SyncStorage
@@ -57,8 +118,17 @@ const makeWithViews = <Name extends string, ViewName extends string>(
 
       yield* syncStorage.recordChanges({ changes, clientWrite })
     }),
+  stream: (request) =>
+    openSyncStream({
+      pageSize: options.pageSize,
+      viewReaders: views.map((registeredView) => registeredView.readers),
+      request,
+    }),
 })
 
-const make = <const Name extends string>(name: Name): Rowcast<Name, never> => makeWithViews(name, [])
+const make = <const Name extends string>(
+  name: Name,
+  options: RowcastOptions = { pageSize: defaultPageSize },
+): Rowcast<Name, never, never> => makeWithViews(name, options, [])
 
 export const Rowcast = { make }

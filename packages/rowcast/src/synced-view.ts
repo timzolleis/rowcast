@@ -30,7 +30,7 @@ export interface SyncedViewService<Name extends string> {
 export interface SyncedView<Name extends string, Audience extends AnyAudienceClass, Row> {
   readonly name: Name
   readonly audience: Audience
-  readonly row: Schema.Schema<Row>
+  readonly row: Schema.Codec<Row, unknown>
   readonly id: (viewRow: Row) => string
   readonly service: Context.Service<SyncedViewService<Name>, SyncedViewDefinition<AudienceClassValue<Audience>, Row>>
   readonly toLayer: <BuildError, BuildRequires>(
@@ -45,7 +45,11 @@ export interface SyncedView<Name extends string, Audience extends AnyAudienceCla
   ) => ViewChangeRoute
 }
 
-const make = <const Name extends string, Audience extends AnyAudienceClass, RowSchema extends Schema.Top>(
+const make = <
+  const Name extends string,
+  Audience extends AnyAudienceClass,
+  RowSchema extends Schema.Codec<unknown, unknown>,
+>(
   name: Name,
   definition: {
     readonly audience: Audience

@@ -1,7 +1,8 @@
 import { expect, layer } from "@effect/vitest"
-import { Effect, Option } from "effect"
+import { Effect, Layer, Option, Ref } from "effect"
 import { RowSelection } from "../src/row-selection.ts"
 import {
+  AppStore,
   BatchAudience,
   MemberAddedEvent,
   NoteMovedEvent,
@@ -20,17 +21,23 @@ const changedRows = (event: { readonly _tag: string }) =>
       .map((change) => ({ viewName: change.view.name, audienceKey: change.audience.key, ids: change.ids }))
   })
 
-layer(NotesLayer)("SyncedView", (it) => {
+layer(NotesLayer.pipe(Layer.provideMerge(AppStore.layer)))("SyncedView", (it) => {
   it.effect("the view lists rows for one audience", () =>
     Effect.gen(function* () {
       const notes = yield* Notes.service
+      const appStore = yield* AppStore
+
+      yield* Ref.set(appStore.notes, [
+        { organizationId: "org_1", noteId: "note_1", title: "First" },
+        { organizationId: "org_2", noteId: "note_2", title: "Other organization" },
+      ])
 
       const noteRows = yield* notes.list({
         audience: OrganizationAudience.make({ organizationId: "org_1" }),
         selection: RowSelection.RowsPage({ lastId: Option.none(), limit: 10 }),
       })
 
-      expect(noteRows).toEqual([{ noteId: "note_1", title: "A note in org_1" }])
+      expect(noteRows).toEqual([{ noteId: "note_1", title: "First" }])
       expect(noteRows.map(Notes.id)).toEqual(["note_1"])
     }),
   )

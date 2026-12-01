@@ -1,8 +1,9 @@
 import { Array, DateTime, Effect, Layer, Option, Order } from "effect"
 import { SqlClient } from "effect/sql"
 import { SyncStorage } from "./sync-storage.ts"
+import { SyncWake, viewAudienceWakeKey } from "./sync-wake.ts"
 import type { ViewChange } from "./sync-storage.ts"
-import { SyncVersion } from "./sync-version.ts"
+import { SyncVersion } from "../sync-version.ts"
 
 type ViewAudienceKey = { readonly viewName: string; readonly audienceKey: string }
 
@@ -80,6 +81,7 @@ const layer = Layer.effect(
   SyncStorage,
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
+    const syncWake = yield* SyncWake
 
     const raiseLatestVersion = (input: ViewAudienceKey & { readonly rowCount: number }) =>
       Effect.gen(function* () {
@@ -110,7 +112,7 @@ const layer = Layer.effect(
 
             const rowIds = Array.dedupe(pendingChanges.map(({ rowId }) => rowId))
 
-            if (!Array.isReadonlyArrayNonEmpty(rowIds)) return
+            if (!Array.isReadonlyArrayNonEmpty(rowIds)) return false
 
             const latestVersion = yield* raiseLatestVersion({ ...viewAudienceKey, rowCount: rowIds.length })
             const changedAt = DateTime.toDateUtc(yield* DateTime.now)
@@ -142,12 +144,19 @@ const layer = Layer.effect(
               ),
             )
 
-            if (!Array.isReadonlyArrayNonEmpty(writeRows)) return
+            if (!Array.isReadonlyArrayNonEmpty(writeRows)) return true
 
             yield* sql`insert into sync_write_rows ${sql.insert(writeRows)} on conflict do nothing`
+
+            return true
           }),
         )
-        .pipe(Effect.orDie)
+        .pipe(
+          Effect.orDie,
+          Effect.flatMap((numberedRows) =>
+            numberedRows ? syncWake.notify([viewAudienceWakeKey(viewAudienceKey)]) : Effect.void,
+          ),
+        )
 
     const pendingChangeRecords = (input: {
       readonly change: ViewChange
