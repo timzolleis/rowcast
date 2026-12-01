@@ -1,5 +1,4 @@
-import { Effect, Schema } from "effect"
-import type { Stream } from "effect"
+import { Effect, Schema, Stream } from "effect"
 import { HttpApiEndpoint, HttpApiSchema } from "effect/http-api"
 import { Rpc } from "effect/rpc"
 import { CurrentClientWrite } from "./current-client-write.ts"
@@ -57,6 +56,9 @@ export interface Rowcast<Name extends string, ViewService, StreamRequirements> {
   readonly stream: (
     request: SyncRequest,
   ) => Stream.Stream<SyncMessage, never, StreamRequirements | SyncStorage | SyncWake>
+  readonly handleEndpoint: (input: {
+    readonly payload: SyncRequest
+  }) => Effect.Effect<Stream.Stream<SyncMessage>, never, StreamRequirements | SyncStorage | SyncWake>
   readonly rpc: ReturnType<typeof syncRpc<Name>>
   readonly endpoint: <const Path extends `/${string}`>(path: Path) => ReturnType<typeof syncEndpoint<Name, Path>>
 }
@@ -137,6 +139,17 @@ const makeWithViews = <Name extends string, ViewService, StreamRequirements>(
       viewReaders: views.map((registeredView) => registeredView.readers),
       request,
     }),
+  handleEndpoint: ({ payload }) =>
+    Effect.map(Effect.context<StreamRequirements | SyncStorage | SyncWake>(), (context) =>
+      Stream.provideContext(
+        openSyncStream({
+          pageSize: options.pageSize,
+          viewReaders: views.map((registeredView) => registeredView.readers),
+          request: payload,
+        }),
+        context,
+      ),
+    ),
   rpc: syncRpc(name),
   endpoint: (path) => syncEndpoint(name, path),
 })

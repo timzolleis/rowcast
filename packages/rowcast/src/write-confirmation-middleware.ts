@@ -1,5 +1,5 @@
 import { Effect, Layer, Option } from "effect"
-import { Headers, HttpServerRequest } from "effect/http"
+import { Headers, HttpClientRequest, HttpServerRequest } from "effect/http"
 import { HttpApiMiddleware } from "effect/http-api"
 import { RpcMiddleware } from "effect/rpc"
 import { CurrentClientWrite } from "./current-client-write.ts"
@@ -21,6 +21,9 @@ export class WriteConfirmationRpc extends RpcMiddleware.Service<WriteConfirmatio
 
 export class WriteConfirmationHttpApi extends HttpApiMiddleware.Service<WriteConfirmationHttpApi>()(
   "rowcast/WriteConfirmationHttpApi",
+  {
+    requiredForClient: true,
+  },
 ) {}
 
 const layerRpc = Layer.effect(
@@ -74,10 +77,21 @@ const layerHttpApi = Layer.effect(
   }),
 )
 
+export const layerHttpApiClient = HttpApiMiddleware.layerClient(WriteConfirmationHttpApi, ({ request, next }) =>
+  Effect.flatMap(Effect.service(CurrentClientWrite), (currentClientWrite) =>
+    Option.match(currentClientWrite, {
+      onNone: () => next(request),
+      onSome: ({ clientId, writeId }) =>
+        next(HttpClientRequest.setHeaders(request, { [clientIdHeader]: clientId, [writeIdHeader]: writeId })),
+    }),
+  ),
+)
+
 export const WriteConfirmationMiddleware = {
   Rpc: WriteConfirmationRpc,
   HttpApi: WriteConfirmationHttpApi,
   layerRpc,
   layerRpcClient,
   layerHttpApi,
+  layerHttpApiClient,
 }

@@ -218,6 +218,9 @@ importers:
 
   packages/rowcast:
     devDependencies:
+      '@effect/platform-node':
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(redis@6.4.0)
       '@effect/sql-pg':
         specifier: 4.1.7
         version: 4.1.7(effect@4.1.7)

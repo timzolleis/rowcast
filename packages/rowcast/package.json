@@ -10,6 +10,7 @@
     "test": "vitest run"
   },
   "devDependencies": {
+    "@effect/platform-node": "4.1.7",
     "@effect/sql-pg": "4.1.7",
     "@effect/sql-pglite": "4.1.7",
     "@effect/vitest": "4.1.7",

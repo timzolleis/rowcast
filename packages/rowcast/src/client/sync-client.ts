@@ -1,4 +1,6 @@
-import { Context, Data, Effect, Fiber, Layer, Match, Option, Schema, Stream, SubscriptionRef } from "effect"
+import { Context, Data, Effect, Fiber, Layer, Match, Option, Predicate, Schema, Stream, SubscriptionRef } from "effect"
+import { HttpApiClient } from "effect/http-api"
+import type { HttpApi, HttpApiEndpoint, HttpApiGroup } from "effect/http-api"
 import { RpcClient } from "effect/rpc"
 import type { Rpc, RpcClientError, RpcGroup } from "effect/rpc"
 import type { AnyAudienceClass, AudienceClassValue, SyncMode } from "../audience.ts"
@@ -7,10 +9,12 @@ import type { SyncMessage, SyncRequest } from "../sync-message.ts"
 import type { SyncVersion } from "../sync-version.ts"
 import type { SyncedView } from "../synced-view.ts"
 import { SyncRowStore } from "./sync-row-store.ts"
-import { layerRpcClient } from "../write-confirmation-middleware.ts"
-import type { WriteConfirmationRpc } from "../write-confirmation-middleware.ts"
+import { layerHttpApiClient, layerRpcClient } from "../write-confirmation-middleware.ts"
+import type { WriteConfirmationHttpApi, WriteConfirmationRpc } from "../write-confirmation-middleware.ts"
 
 export class SyncRpcMissing extends Data.TaggedError("SyncRpcMissing")<{ readonly syncName: string }> {}
+
+export class SyncEndpointMissing extends Data.TaggedError("SyncEndpointMissing")<{ readonly syncName: string }> {}
 
 export class WatchRefused extends Data.TaggedError("WatchRefused")<{ readonly audienceKey: string }> {}
 
@@ -453,6 +457,27 @@ export type SyncRpcGroupCheck<Rpcs extends Rpc.Any, SyncName extends string> = [
       readonly "Add .middleware(WriteConfirmationMiddleware.Rpc) to this group. These RPCs lack it": RpcTagsWithoutWriteConfirmation<Rpcs>
     }
 
+type EndpointNamesWithoutWriteConfirmation<Endpoints> = Endpoints extends HttpApiEndpoint.Constraint
+  ? [WriteConfirmationHttpApi] extends [HttpApiEndpoint.Middleware<Endpoints>]
+    ? never
+    : HttpApiEndpoint.Identifier<Endpoints>
+  : never
+
+export type SyncHttpApiCheck<Groups extends HttpApiGroup.Constraint, SyncName extends string> = [
+  EndpointNamesWithoutWriteConfirmation<HttpApiGroup.Endpoints<Groups>>,
+] extends [never]
+  ? [SyncName] extends [HttpApiEndpoint.Identifier<HttpApiGroup.Endpoints<Groups>>]
+    ? unknown
+    : { readonly "This API has no sync endpoint. Add it to a group with": `.add(${SyncName}.endpoint(path))` }
+  : {
+      readonly "Add .middleware(WriteConfirmationMiddleware.HttpApi) after the last .add of each group. These endpoints lack it": EndpointNamesWithoutWriteConfirmation<
+        HttpApiGroup.Endpoints<Groups>
+      >
+    }
+
+const methodsPerGroup = <ApiClient>(apiClient: ApiClient): ReadonlyArray<unknown> =>
+  Predicate.isObjectKeyword(apiClient) ? Object.values(apiClient) : []
+
 const Service =
   <Self>() =>
   <const Id extends string, const SyncName extends string>(
@@ -466,6 +491,16 @@ const Service =
     ): rpcClient is Client &
       Record<SyncName, (request: SyncRequest) => Stream.Stream<SyncMessage, RpcClientError.RpcClientError>> =>
       definition.sync.name in rpcClient
+
+    const hasSyncEndpoint = <Methods>(
+      methods: Methods,
+    ): methods is Methods &
+      Record<
+        SyncName,
+        (request: {
+          readonly payload: SyncRequest
+        }) => Effect.Effect<Stream.Stream<SyncMessage, SyncEndpointMissing>, SyncEndpointMissing>
+      > => Predicate.hasProperty(methods, definition.sync.name)
 
     const layer = <StreamError, StreamRequires>(
       openStream: (request: SyncRequest) => Stream.Stream<SyncMessage, StreamError, StreamRequires>,
@@ -498,6 +533,22 @@ const Service =
             return layer((request) => rpcClient[definition.sync.name](request))
           }),
         ).pipe(Layer.provide(layerRpcClient)),
+      layerHttpApi: <ApiId extends string, Groups extends HttpApiGroup.Constraint>(
+        api: HttpApi.HttpApi<ApiId, Groups> & SyncHttpApiCheck<Groups, SyncName>,
+        options?: { readonly baseUrl?: URL | string | undefined },
+      ) =>
+        Layer.unwrap(
+          Effect.gen(function* () {
+            const apiClient = yield* HttpApiClient.make(api, options)
+            const syncMethods = [apiClient, ...methodsPerGroup(apiClient)].find(hasSyncEndpoint)
+
+            if (syncMethods === undefined) {
+              return yield* Effect.die(new SyncEndpointMissing({ syncName: definition.sync.name }))
+            }
+
+            return layer((request) => Stream.unwrap(syncMethods[definition.sync.name]({ payload: request })))
+          }),
+        ).pipe(Layer.provide(layerHttpApiClient)),
     })
   }
 

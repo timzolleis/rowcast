@@ -154,22 +154,26 @@ HttpApi with SSE:
 
 ```ts
 const NotesGroup = HttpApiGroup.make("notes")
+  .add(RenameNote)
   .add(AppSync.endpoint("/sync"))
   .middleware(SessionMiddleware)
   .middleware(WriteConfirmationMiddleware.HttpApi)
 
-handlers.handle("AppSync", ({ payload }) => AppSync.stream(payload))
+handlers.handle("AppSync", AppSync.handleEndpoint)
 
 const NotesGroupLayer = handlers.pipe(Layer.provide(WriteConfirmationMiddleware.layerHttpApi))
 ```
 
 `WriteConfirmationMiddleware` ties each write to the client that made it, so that client's optimistic rows get confirmed. Like every Effect middleware it is a definition you add to the group and a layer you provide.
 
-| Helper                    | Is                       | Use                      |
-| ------------------------- | ------------------------ | ------------------------ |
-| `AppSync.stream(cursors)` | a `Stream`               | any transport            |
-| `AppSync.rpc`             | a streaming `Rpc`        | add to an `RpcGroup`     |
-| `AppSync.endpoint(path)`  | an SSE `HttpApiEndpoint` | add to an `HttpApiGroup` |
+| Helper                    | Is                       | Use                                |
+| ------------------------- | ------------------------ | ---------------------------------- |
+| `AppSync.stream(request)` | a `Stream`               | any transport, and the RPC handler |
+| `AppSync.rpc`             | a streaming `Rpc`        | add to an `RpcGroup`               |
+| `AppSync.endpoint(path)`  | an SSE `HttpApiEndpoint` | add to an `HttpApiGroup`           |
+| `AppSync.handleEndpoint`  | that endpoint's handler  | pass to `handlers.handle`          |
+
+An `HttpApi` middleware applies to the endpoints added before it, so add it after the last `.add`.
 
 ### 8. Tell sync about your writes
 
@@ -216,6 +220,18 @@ const AppRpcClientLayer = Layer.effect(AppRpcClient, RpcClient.make(AppRpcs)).pi
   Layer.provide(WriteConfirmationMiddleware.layerRpcClient),
 )
 ```
+
+With an `HttpApi` instead:
+
+```ts
+const AppSyncClientLayer = AppSyncClient.layerHttpApi(AppApi)
+
+const AppApiClientLayer = Layer.effect(AppApiClient, HttpApiClient.make(AppApi)).pipe(
+  Layer.provide(WriteConfirmationMiddleware.layerHttpApiClient),
+)
+```
+
+It needs your `HttpClient`, and does not compile unless a group contains `AppSync.endpoint` and every endpoint has `WriteConfirmationMiddleware.HttpApi`.
 
 - `layer(openStream)` takes any function from a request to a stream of messages, for another transport or for tests.
 
@@ -277,15 +293,15 @@ Built and tested (`packages/rowcast/src`):
 - `SyncClient.Service`, with `watch` and `action` (client steps 1 to 3), tested against the server over an in-process RPC client: rows follow writes, an optimistic row shows at once and gives way to the server's row, a failed send removes it, a write that changes nothing removes it, watching an on-demand audience loads it, a refused audience fails the watch.
 - `SyncRowStore`, the client's row store port, with a memory layer and an IndexedDB layer: a client that starts again shows the stored rows, keeps its client id and asks for changes after its cursor. The IndexedDB layer is tested against `fake-indexeddb`, not in a browser.
 - The whole path over real HTTP: `examples/notes` has a test with two clients against one server.
-- `AppSync.endpoint(path)` and `WriteConfirmationMiddleware.HttpApi`: they compile into an `HttpApi`, but no request has run through them yet.
+- `AppSync.endpoint(path)`, `AppSync.handleEndpoint`, `WriteConfirmationMiddleware.HttpApi` on both sides and `SyncClient.layerHttpApi`, tested over real HTTP with SSE: an action shows its optimistic row, then the server's row.
+- Compile errors, each with a test: an RPC group or an `HttpApi` that lacks the sync stream, or has a write without the write confirmation middleware, is refused by `layerRpc` and `layerHttpApi`.
 
 Not built:
 
-- The HttpApi path run against a real server, and its client side.
 - `refreshOn` (an eager audience changing while a stream is open) and `Audience.Public`.
 - A minimum interval between reads, shared reads between streams, and a first load forced by an expired cursor.
 - `SyncWake` across several servers (Postgres `LISTEN`/`NOTIFY`).
-- On the client: `layerHttpApi`, `SyncLeader` (two tabs open two streams and overwrite one store), pending writes kept across a reload, batching of restarts, a growing reconnect delay, and the UI adapters.
+- On the client: `SyncLeader` (two tabs open two streams and overwrite one store), pending writes kept across a reload, batching of restarts, a growing reconnect delay, and the UI adapters.
 - A browser demo. `examples/notes` is a terminal demo: one server, any number of clients, Effect RPC over plain HTTP.
 
 Not designed:
