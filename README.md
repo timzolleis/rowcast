@@ -178,7 +178,7 @@ An `HttpApi` middleware applies to the endpoints added before it, so add it afte
 
 The SSE endpoint writes a keep-alive comment every 15 seconds, so proxies keep an idle stream open. `AppSync.endpoint("/sync", { keepAlive: "30 seconds" })` changes it.
 
-`WriteConfirmationMiddleware` fails a write with `SyncStorageError` when it cannot record that the write finished; it is in each RPC's and endpoint's errors.
+`WriteConfirmationMiddleware` fails a write with `SyncStorageError` when it cannot record that the write finished. The write itself is already committed then, so do not send it again unless it is safe to repeat; it is in each RPC's and endpoint's errors.
 
 ### 8. Tell sync about your writes
 
@@ -193,7 +193,7 @@ It uses your `SqlClient`, so it joins your transactions. `SyncWake` tells open s
 - `PgSyncStorage.layer` runs its migrations, then serves. Its tables are `sync_*`, its migration history `sync_migrations`. `layerPrefixed({ prefix: "rowcast" })` names them `rowcast_*` instead.
 - To migrate in a deploy step with an owner role: `PgSyncStorage.layerMigrations(options)` there, `PgSyncStorage.layerStorage(options)` in the server.
 - It ignores your `SqlClient`'s name transforms.
-- A database error fails with `SyncStorageError`. In `publish` it fails your transaction, so you can retry it.
+- A database error fails with `SyncStorageError`. In `publish` it fails your transaction, so you can retry it. Its `cause` holds the database error on the server; it is not sent to clients.
 
 With several server processes, wake them all through Postgres `LISTEN`/`NOTIFY` instead:
 
@@ -402,6 +402,7 @@ const renameNote = useAtomSet(renameNoteAtom)
 - Keep the runtime alive with `Atom.keepAlive`. Without it the client, its stream and its tab leadership stop whenever no atom is mounted.
 - One memo map and one layer value give the atoms and a `ManagedRuntime` the same client.
 - Every call of an action atom runs to the end: a second call does not interrupt the first, and an unmounted component does not stop its write. The atom's value settles when all running calls have, so with `mode: "promise"` an overlapping call can resolve with another call's result.
+- Create each action atom once, at module level: it is kept alive, so one made inside a component is never released.
 - rowcast owns the optimistic rows. Don't use `Atom.optimistic`, and don't refresh a view's atom after a write.
 
 Not built: plain React.

@@ -1,10 +1,10 @@
 import { PgliteClient } from "@effect/sql-pglite"
 import { expect, it, layer } from "@effect/vitest"
-import { Effect, Layer, Option } from "effect"
+import { Effect, Layer, Option, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import { CurrentClientWrite } from "../src/current-client-write.ts"
 import { PgSyncStorage } from "../src/server/pg-sync-storage.ts"
-import { SyncStorage } from "../src/server/sync-storage.ts"
+import { SyncStorage, SyncStorageError } from "../src/server/sync-storage.ts"
 import { SyncWake } from "../src/server/sync-wake.ts"
 import { SyncVersion } from "../src/sync-version.ts"
 import {
@@ -103,6 +103,10 @@ it.effect("a storage error fails publish with SyncStorageError, which the caller
     ).pipe(Effect.flip)
 
     expect(publishError._tag).toBe("SyncStorageError")
+    expect(publishError.cause).toBeDefined()
+    expect(JSON.stringify(Schema.encodeSync(Schema.toCodecJson(SyncStorageError))(publishError))).not.toContain(
+      "never_migrated",
+    )
   }).pipe(
     Effect.provide(
       Layer.mergeAll(NotesLayer, DocumentsLayer, PgSyncStorage.layerStorage({ prefix: "never_migrated" })).pipe(

@@ -1,4 +1,4 @@
-import { Context, Data, Effect, Layer, Option, Predicate, Queue, Ref, Schema, Stream, SubscriptionRef } from "effect"
+import { Context, Data, Effect, Layer, Option, Predicate, Queue, Ref, Schema, Stream } from "effect"
 import type { Scope } from "effect"
 import { SecureRandom } from "effect/crypto"
 import { TabMessage } from "./tab-message.ts"
@@ -9,6 +9,7 @@ export type SyncLeaderService = {
   readonly lead: <WorkError, WorkRequires>(
     work: Effect.Effect<never, WorkError, WorkRequires>,
   ) => Effect.Effect<never, WorkError, WorkRequires>
+  readonly awaitPageReactivated: Effect.Effect<void>
   readonly post: (tabMessage: TabMessage) => Effect.Effect<void>
   readonly tabMessages: Stream.Stream<TabMessage>
   readonly awaitTabClosed: (tabId: string) => Effect.Effect<void>
@@ -18,6 +19,7 @@ const singleTab = (): SyncLeaderService => ({
   tabId: SecureRandom.uuidV4Unsafe(),
   sharesStream: false,
   lead: (work) => work,
+  awaitPageReactivated: Effect.never,
   post: () => Effect.void,
   tabMessages: Stream.never,
   awaitTabClosed: () => Effect.never,
@@ -37,37 +39,64 @@ export const PageEventTargets = Context.Reference<Option.Option<PageEventTargets
       : Option.none(),
 })
 
-const pageActivityChanges = (pageEventTargets: Option.Option<PageEventTargets>): Stream.Stream<boolean> =>
-  Option.match(pageEventTargets, {
-    onNone: () => Stream.never,
-    onSome: (eventTargets) =>
-      Stream.mergeAll(
-        [
-          Stream.as(Stream.fromEventListener(eventTargets.window, "pagehide"), false),
-          Stream.as(Stream.fromEventListener(eventTargets.window, "pageshow"), true),
-          Stream.as(Stream.fromEventListener(eventTargets.document, "freeze"), false),
-          Stream.as(Stream.fromEventListener(eventTargets.document, "resume"), true),
-        ],
-        { concurrency: "unbounded" },
-      ),
-  })
+type PageActivity = {
+  readonly awaitActive: Effect.Effect<void>
+  readonly awaitInactive: Effect.Effect<void>
+}
 
-const awaitPageInactive = (pageEventTargets: Option.Option<PageEventTargets>) =>
-  Option.match(pageEventTargets, {
-    onNone: () => Effect.never,
-    onSome: (eventTargets) =>
-      Effect.callback<void>((resume) => {
-        const resumeOnce = () => resume(Effect.void)
+const alwaysActivePage: PageActivity = { awaitActive: Effect.void, awaitInactive: Effect.never }
 
-        eventTargets.window.addEventListener("pagehide", resumeOnce)
-        eventTargets.document.addEventListener("freeze", resumeOnce)
+const watchPageActivity = (eventTargets: PageEventTargets): Effect.Effect<PageActivity, never, Scope.Scope> =>
+  Effect.map(
+    Effect.acquireRelease(
+      Effect.sync(() => {
+        const pageState = { isActive: true }
+        const activeWaiters = new Set<() => void>()
+        const inactiveWaiters = new Set<() => void>()
 
-        return Effect.sync(() => {
-          eventTargets.window.removeEventListener("pagehide", resumeOnce)
-          eventTargets.document.removeEventListener("freeze", resumeOnce)
-        })
+        const setPageActive = (isActive: boolean) => () => {
+          const resumedWaiters = isActive ? activeWaiters : inactiveWaiters
+
+          pageState.isActive = isActive
+
+          for (const resumeWaiter of [...resumedWaiters]) resumeWaiter()
+
+          resumedWaiters.clear()
+        }
+
+        const markActive = setPageActive(true)
+        const markInactive = setPageActive(false)
+
+        const awaitPageState = (isActive: boolean) =>
+          Effect.callback<void>((resume) => {
+            const waiters = isActive ? activeWaiters : inactiveWaiters
+            const resumeWaiter = () => resume(Effect.void)
+
+            if (pageState.isActive === isActive) resumeWaiter()
+            else waiters.add(resumeWaiter)
+
+            return Effect.sync(() => waiters.delete(resumeWaiter))
+          })
+
+        eventTargets.window.addEventListener("pagehide", markInactive)
+        eventTargets.window.addEventListener("pageshow", markActive)
+        eventTargets.document.addEventListener("freeze", markInactive)
+        eventTargets.document.addEventListener("resume", markActive)
+
+        return {
+          pageActivity: { awaitActive: awaitPageState(true), awaitInactive: awaitPageState(false) },
+          removeListeners: () => {
+            eventTargets.window.removeEventListener("pagehide", markInactive)
+            eventTargets.window.removeEventListener("pageshow", markActive)
+            eventTargets.document.removeEventListener("freeze", markInactive)
+            eventTargets.document.removeEventListener("resume", markActive)
+          },
+        }
       }),
-  })
+      (watchedPage) => Effect.sync(watchedPage.removeListeners),
+    ),
+    (watchedPage) => watchedPage.pageActivity,
+  )
 
 export class LockRequestFailed extends Data.TaggedError("LockRequestFailed")<{ readonly lockName: string }> {}
 
@@ -109,19 +138,15 @@ const layerBrowser = (name: string) =>
       const decodeTabMessage = Schema.decodeUnknownOption(TabMessageJson)
       const encodeTabMessage = Schema.encodeSync(TabMessageJson)
       const pageEventTargets = yield* PageEventTargets
-      const isPageActiveRef = yield* SubscriptionRef.make(true)
 
-      yield* Effect.forkScoped(
-        Stream.runForEach(pageActivityChanges(pageEventTargets), (isPageActive) =>
-          SubscriptionRef.set(isPageActiveRef, isPageActive),
-        ),
-      )
-
-      const awaitPageActive = SubscriptionRef.changes(isPageActiveRef).pipe(Stream.filter(Boolean), Stream.runHead)
+      const pageActivity = yield* Option.match(pageEventTargets, {
+        onNone: () => Effect.succeed(alwaysActivePage),
+        onSome: watchPageActivity,
+      })
 
       const leadUntilPageInactive = <WorkError, WorkRequires>(work: Effect.Effect<never, WorkError, WorkRequires>) =>
         Effect.gen(function* () {
-          yield* awaitPageActive
+          yield* pageActivity.awaitActive
 
           const releaseLeaderLockRef = yield* Ref.make<Effect.Effect<void>>(Effect.void)
 
@@ -132,10 +157,7 @@ const layerBrowser = (name: string) =>
 
           yield* Effect.raceFirst(
             Effect.andThen(holdLeaderLock, work),
-            awaitPageInactive(pageEventTargets).pipe(
-              Effect.andThen(Effect.flatten(Ref.get(releaseLeaderLockRef))),
-              Effect.andThen(SubscriptionRef.set(isPageActiveRef, false)),
-            ),
+            Effect.andThen(pageActivity.awaitInactive, Effect.flatten(Ref.get(releaseLeaderLockRef))),
           )
         }).pipe(Effect.scoped)
 
@@ -154,6 +176,7 @@ const layerBrowser = (name: string) =>
         tabId,
         sharesStream: true,
         lead: (work) => Effect.forever(leadUntilPageInactive(work)),
+        awaitPageReactivated: Effect.andThen(pageActivity.awaitInactive, pageActivity.awaitActive),
         post: (tabMessage) => Effect.sync(() => channel.postMessage(encodeTabMessage(tabMessage))),
         tabMessages: Stream.fromQueue(receivedMessages),
         awaitTabClosed: (closedTabId) =>

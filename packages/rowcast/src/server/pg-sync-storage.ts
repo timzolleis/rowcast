@@ -1,4 +1,4 @@
-import { Array, DateTime, Effect, Layer, Option, Order, Schema } from "effect"
+import { Array, Data, DateTime, Effect, Layer, Option, Order, Schema } from "effect"
 import { Migrator, SqlClient, SqlSchema } from "effect/sql"
 import { SyncStorage, SyncStorageError } from "./sync-storage.ts"
 import { clientWakeKey, SyncWake, viewAudienceWakeKey } from "./sync-wake.ts"
@@ -28,12 +28,20 @@ type PendingChangeRecord = {
 
 const defaultPrefix = "sync"
 
+const isTablePrefix = Schema.is(Schema.String.check(Schema.isPattern(/^[a-z_][a-z0-9_]{0,27}$/)))
+
+export class SyncTablePrefixRefused extends Data.TaggedError("SyncTablePrefixRefused")<{ readonly prefix: string }> {
+  override readonly message = "A table prefix is lowercase letters, digits and underscores, at most 28 characters."
+}
+
 const SyncVersionFromText = Schema.NumberFromString.pipe(Schema.decodeTo(SyncVersion))
 
 const ViewAudienceKeyRecord = Schema.Struct({ viewName: Schema.String, audienceKey: Schema.String })
 
 const tableNames = (options?: PgSyncStorageOptions) => {
   const prefix = options?.prefix ?? defaultPrefix
+
+  if (!isTablePrefix(prefix)) throw new SyncTablePrefixRefused({ prefix })
 
   return {
     migrations: `${prefix}_migrations`,
@@ -105,9 +113,12 @@ const migrations = (options?: PgSyncStorageOptions) => {
 }
 
 const runMigrations = (options?: PgSyncStorageOptions) =>
-  Migrator.make({})({ loader: migrations(options), table: tableNames(options).migrations }).pipe(
-    Effect.asVoid,
-    Effect.orDie,
+  Effect.flatMap(Effect.service(SqlClient.SqlClient), (sql) =>
+    Migrator.make({})({ loader: migrations(options), table: tableNames(options).migrations }).pipe(
+      Effect.provideService(SqlClient.SqlClient, sql.withoutTransforms()),
+      Effect.asVoid,
+      Effect.orDie,
+    ),
   )
 
 const viewAudienceKeyOrder = Order.combine(
@@ -425,12 +436,19 @@ const makeStorage = (options?: PgSyncStorageOptions) =>
     })
   })
 
-const layerMigrations = (options?: PgSyncStorageOptions): Layer.Layer<never, never, SqlClient.SqlClient> =>
-  Layer.effectDiscard(runMigrations(options))
+const layerMigrations = (options?: PgSyncStorageOptions): Layer.Layer<never, never, SqlClient.SqlClient> => {
+  tableNames(options)
+
+  return Layer.effectDiscard(runMigrations(options))
+}
 
 const layerStorage = (
   options?: PgSyncStorageOptions,
-): Layer.Layer<SyncStorage, never, SqlClient.SqlClient | SyncWake> => Layer.effect(SyncStorage, makeStorage(options))
+): Layer.Layer<SyncStorage, never, SqlClient.SqlClient | SyncWake> => {
+  tableNames(options)
+
+  return Layer.effect(SyncStorage, makeStorage(options))
+}
 
 const layerPrefixed = (
   options: PgSyncStorageOptions,
@@ -439,4 +457,4 @@ const layerPrefixed = (
 
 const layer = layerPrefixed({})
 
-export const PgSyncStorage = { layer, layerPrefixed, layerMigrations, layerStorage, migrations }
+export const PgSyncStorage = { layer, layerPrefixed, layerMigrations, layerStorage }

@@ -61,8 +61,7 @@ it.effect("maintenance keeps numbering after a storage error", () =>
     const flakyStorage = Layer.mock(SyncStorage)({
       numberLeftoverChanges: Effect.flatMap(
         Ref.updateAndGet(numberingRuns, (runCount) => runCount + 1),
-        (runCount) =>
-          runCount === 1 ? Effect.fail(new SyncStorageError({ cause: "deadlock detected" })) : Effect.void,
+        (runCount) => (runCount === 1 ? Effect.fail(new SyncStorageError()) : Effect.void),
       ),
       deleteRecordsOlderThan: () => Effect.void,
     })

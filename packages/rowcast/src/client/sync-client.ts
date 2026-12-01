@@ -12,6 +12,7 @@ import {
   Ref,
   Schedule,
   Schema,
+  Semaphore,
   Stream,
   SubscriptionRef,
 } from "effect"
@@ -144,11 +145,8 @@ const openSyncClient = (input: {
     const connectedKeysRef = yield* Ref.make<ReadonlyArray<string>>([])
     const clientId = yield* syncRowStore.claimClientId(SecureRandom.uuidV4Unsafe())
 
-    const storedViewAudiences = yield* syncRowStore.loadViewAudiences
-
-    const stateRef = yield* SubscriptionRef.make<ClientState>({
-      ...emptyClientState,
-      confirmedRowsPerPairKey: HashMap.fromIterable(
+    const confirmedRowsInStore = Effect.map(syncRowStore.loadViewAudiences, (storedViewAudiences) =>
+      HashMap.fromIterable(
         storedViewAudiences.map(
           (stored) =>
             [
@@ -157,7 +155,17 @@ const openSyncClient = (input: {
             ] as const,
         ),
       ),
+    )
+
+    const stateRef = yield* SubscriptionRef.make<ClientState>({
+      ...emptyClientState,
+      confirmedRowsPerPairKey: yield* confirmedRowsInStore,
     })
+
+    const storeAndStateLock = yield* Semaphore.make(1)
+
+    const withStoreAndStateInStep = <Success, Failure, Requires>(change: Effect.Effect<Success, Failure, Requires>) =>
+      Effect.uninterruptible(Semaphore.withPermit(storeAndStateLock, change))
 
     const applyMessage = (message: SyncMessage) =>
       Effect.gen(function* () {
@@ -275,8 +283,21 @@ const openSyncClient = (input: {
 
     yield* Effect.forkScoped(
       Stream.runForEach(syncLeader.tabMessages, (tabMessage) =>
-        applyTabMessage(tabMessage).pipe(
+        withStoreAndStateInStep(applyTabMessage(tabMessage)).pipe(
           Effect.catchCause((cause) => Effect.logWarning("rowcast: a message from another tab failed", cause)),
+        ),
+      ),
+    )
+
+    yield* Effect.forkScoped(
+      Effect.forever(
+        Effect.andThen(
+          syncLeader.awaitPageReactivated,
+          withStoreAndStateInStep(
+            Effect.flatMap(confirmedRowsInStore, (confirmedRowsPerPairKey) =>
+              SubscriptionRef.update(stateRef, (state) => ({ ...state, confirmedRowsPerPairKey })),
+            ),
+          ),
         ),
       ),
     )
@@ -300,7 +321,7 @@ const openSyncClient = (input: {
       const [streamDuration, appliedMessageCount] = yield* openStream(
         requestForState({ clientId, state, watchedAudienceKeys, views }),
       ).pipe(
-        Stream.mapEffect(applyMessage),
+        Stream.mapEffect((message) => withStoreAndStateInStep(applyMessage(message))),
         Stream.runCount,
         Effect.catchCause((cause) => Effect.as(Effect.logWarning("rowcast: the sync stream ended", cause), 0)),
         Effect.timed,

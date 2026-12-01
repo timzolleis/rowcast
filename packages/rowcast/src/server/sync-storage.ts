@@ -20,13 +20,19 @@ export type FinishedWrite = {
 
 export class SyncStorageError extends Schema.TaggedError<SyncStorageError>()(
   "SyncStorageError",
-  { cause: Schema.Defect() },
+  {},
   { httpApiStatus: 503 },
 ) {
   static readonly refail = <Success, Failure, Requirements>(
     effect: Effect.Effect<Success, Failure, Requirements>,
   ): Effect.Effect<Success, SyncStorageError, Requirements> =>
-    Effect.catchCause(effect, (cause) => Effect.fail(new SyncStorageError({ cause: Cause.squash(cause) })))
+    Effect.catchCause(effect, (cause) => {
+      const storageError = new SyncStorageError()
+
+      Object.defineProperty(storageError, "cause", { value: Cause.squash(cause) })
+
+      return Effect.fail(storageError)
+    })
 }
 
 export class SyncStorage extends Context.Service<

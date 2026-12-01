@@ -180,6 +180,26 @@ layer(TestLayer)("PgSyncStorage", (it) => {
     }),
   )
 
+  it.effect("a change whose numbering fails after commit is recorded, and numbered as a leftover later", () =>
+    Effect.gen(function* () {
+      yield* reset
+
+      const sql = yield* SqlClient.SqlClient
+      const syncStorage = yield* SyncStorage
+
+      yield* sql`alter table sync_version_counters rename to sync_version_counters_away`.pipe(Effect.orDie)
+      yield* recordNoteChanges({ ids: ["note_1"], writeId: Option.none() })
+      yield* sql`alter table sync_version_counters_away rename to sync_version_counters`.pipe(Effect.orDie)
+
+      const versionsBeforeUpkeep = yield* listNoteVersions({ cursor: 0, limit: 10 })
+
+      yield* syncStorage.numberLeftoverChanges
+
+      expect(versionsBeforeUpkeep).toEqual([])
+      expect(yield* listNoteVersions({ cursor: 0, limit: 10 })).toEqual([{ rowId: "note_1", version: 1 }])
+    }),
+  )
+
   it.effect("a write is confirmed in the frame that brings its last row", () =>
     Effect.gen(function* () {
       yield* reset
@@ -311,9 +331,14 @@ layer(TestLayer)("PgSyncStorage", (it) => {
   )
 })
 
+it("a table prefix that Postgres would cut or read as a schema is refused", () => {
+  expect(() => PgSyncStorage.layerPrefixed({ prefix: "app.sync" })).toThrow()
+  expect(() => PgSyncStorage.layerPrefixed({ prefix: "a_prefix_far_too_long_for_postgres_names" })).toThrow()
+})
+
 it.effect("with a prefix and a client that transforms names, storage keeps its own tables and columns", () =>
   Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient
+    const sql = (yield* SqlClient.SqlClient).withoutTransforms()
     const syncStorage = yield* SyncStorage
 
     yield* syncStorage.recordChanges({
@@ -337,7 +362,7 @@ it.effect("with a prefix and a client that transforms names, storage keeps its o
       PgSyncStorage.layerPrefixed({ prefix: "rowcast" }).pipe(
         Layer.provideMerge(
           Layer.mergeAll(
-            PgliteClient.layer({ transformQueryNames: String.camelToSnake, transformResultNames: String.camelToSnake }),
+            PgliteClient.layer({ transformQueryNames: String.snakeToCamel, transformResultNames: String.snakeToCamel }),
             SyncWake.layerMemory,
           ),
         ),

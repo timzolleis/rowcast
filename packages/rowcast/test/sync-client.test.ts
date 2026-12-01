@@ -10,6 +10,7 @@ import { SyncRowStore } from "../src/client/sync-row-store.ts"
 import { PgSyncStorage } from "../src/server/pg-sync-storage.ts"
 import { SyncWake } from "../src/server/sync-wake.ts"
 import type { SyncRequest } from "../src/sync-message.ts"
+import { SyncVersion } from "../src/sync-version.ts"
 import { WriteConfirmationMiddleware } from "../src/write-confirmation-middleware.ts"
 import {
   AppStore,
@@ -665,6 +666,73 @@ clientTest(
     expect(yield* Ref.get(streamOpenCount)).toBe(3)
 
     yield* hiddenTab.closeTab
+  }),
+)
+
+clientTest(
+  "a tab whose page was hidden while it waited to lead does not take the stream until the page is shown",
+  Effect.gen(function* () {
+    const rpcClient = yield* AppRpcClient
+    const streamOpenCount = yield* Ref.make(0)
+    const waitingPage = makePageEventTargets()
+    const leaderTab = yield* openTab({ browserName: "hidden-while-waiting", streamOpenCount })
+
+    const waitingTab = yield* openTab({
+      browserName: "hidden-while-waiting",
+      streamOpenCount,
+      pageEventTargets: waitingPage,
+    })
+
+    const waitingTabStates = yield* collectRowStates(waitingTab.syncClient.watch(Notes, organizationOne))
+
+    yield* rpcClient.RenameNote({ noteId: "note_1", title: "One" })
+    yield* takeUntil(waitingTabStates, hasTitles("One"))
+    yield* dispatchPageEvent(waitingPage.window, "pagehide")
+    yield* leaderTab.closeTab
+    yield* Effect.sleep("300 millis")
+
+    expect(yield* Ref.get(streamOpenCount)).toBe(1)
+
+    yield* dispatchPageEvent(waitingPage.window, "pageshow")
+    yield* rpcClient.RenameNote({ noteId: "note_1", title: "Two" })
+    yield* takeUntil(waitingTabStates, hasTitles("Two"))
+
+    expect(yield* Ref.get(streamOpenCount)).toBe(2)
+
+    yield* waitingTab.closeTab
+  }),
+)
+
+clientTest(
+  "a tab whose page is shown again reads the rows the store got meanwhile",
+  Effect.gen(function* () {
+    const rpcClient = yield* AppRpcClient
+    const streamOpenCount = yield* Ref.make(0)
+    const hiddenPage = makePageEventTargets()
+    const leaderTab = yield* openTab({ browserName: "shown-again", streamOpenCount })
+    const hiddenTab = yield* openTab({ browserName: "shown-again", streamOpenCount, pageEventTargets: hiddenPage })
+    const hiddenTabStates = yield* collectRowStates(hiddenTab.syncClient.watch(Notes, organizationOne))
+
+    yield* rpcClient.RenameNote({ noteId: "note_1", title: "One" })
+    yield* takeUntil(hiddenTabStates, hasTitles("One"))
+    yield* dispatchPageEvent(hiddenPage.window, "pagehide")
+
+    yield* Effect.flatMap(Effect.service(SyncRowStore), (syncRowStore) =>
+      syncRowStore.saveRowsChange({
+        viewName: Notes.name,
+        audienceKey: organizationOne.key,
+        cursor: Option.some(SyncVersion.make(1)),
+        resets: false,
+        changed: [{ id: "note_7", row: { noteId: "note_7", title: "Stored meanwhile" } }],
+        removedIds: [],
+      }),
+    ).pipe(Effect.provide(layerIndexedDb("shown-again")))
+
+    yield* dispatchPageEvent(hiddenPage.window, "pageshow")
+    yield* takeUntil(hiddenTabStates, hasTitles("One", "Stored meanwhile"))
+
+    yield* hiddenTab.closeTab
+    yield* leaderTab.closeTab
   }),
 )
 

@@ -334,7 +334,7 @@ layer(TestLayer)("Rowcast.stream", (it) => {
 
       const failingStorage = SyncStorage.of({
         ...syncStorage,
-        getFinishedWriteSequence: () => Effect.fail(new SyncStorageError({ cause: "the database is down" })),
+        getFinishedWriteSequence: () => Effect.fail(new SyncStorageError()),
       })
 
       const streamExit = yield* AppSync.stream(emptyRequest).pipe(
@@ -345,6 +345,32 @@ layer(TestLayer)("Rowcast.stream", (it) => {
       )
 
       expect(streamExit).toEqual(Exit.succeed([]))
+    }),
+  )
+
+  it.effect("a storage error while changes are read ends the stream after the frames already sent", () =>
+    Effect.gen(function* () {
+      yield* reset
+      yield* writeNote({ noteId: "note_1", title: "One" })
+
+      const syncStorage = yield* SyncStorage
+
+      const failingStorage = SyncStorage.of({
+        ...syncStorage,
+        listRowVersionsAfter: () => Effect.fail(new SyncStorageError()),
+      })
+
+      const streamExit = yield* AppSync.stream(emptyRequest).pipe(
+        Stream.runCollect,
+        Effect.provideService(SyncStorage, failingStorage),
+        Effect.provideService(CurrentUser, currentUser),
+        Effect.exit,
+      )
+
+      expect(Exit.isSuccess(streamExit)).toBe(true)
+      expect(Exit.isSuccess(streamExit) ? streamExit.value : []).toMatchObject([
+        { resets: true, changed: [{ id: "note_1" }] },
+      ])
     }),
   )
 
