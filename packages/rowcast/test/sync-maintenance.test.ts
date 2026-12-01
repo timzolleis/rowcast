@@ -1,16 +1,15 @@
 import { PgliteClient } from "@effect/sql-pglite"
 import { expect, it } from "@effect/vitest"
-import { Effect, Layer } from "effect"
+import { Effect, Layer, Ref } from "effect"
 import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
 import { PgSyncStorage } from "../src/server/pg-sync-storage.ts"
 import { SyncMaintenance } from "../src/server/sync-maintenance.ts"
-import { SyncStorage } from "../src/server/sync-storage.ts"
+import { SyncStorage, SyncStorageError } from "../src/server/sync-storage.ts"
 import { SyncWake } from "../src/server/sync-wake.ts"
 import { SyncVersion } from "../src/sync-version.ts"
 
 const StorageLayer = PgSyncStorage.layer.pipe(
-  Layer.provideMerge(Layer.effectDiscard(PgSyncStorage.createTables)),
   Layer.provideMerge(Layer.mergeAll(PgliteClient.layer(), SyncWake.layerMemory)),
 )
 
@@ -53,4 +52,25 @@ it.effect("maintenance numbers a change whose numbering never ran, and deletes v
 
     expect(versionsBeforeMaintenance).toEqual([])
   }).pipe(Effect.provide(StorageLayer)),
+)
+
+it.effect("maintenance keeps numbering after a storage error", () =>
+  Effect.gen(function* () {
+    const numberingRuns = yield* Ref.make(0)
+
+    const flakyStorage = Layer.mock(SyncStorage)({
+      numberLeftoverChanges: Effect.flatMap(
+        Ref.updateAndGet(numberingRuns, (runCount) => runCount + 1),
+        (runCount) =>
+          runCount === 1 ? Effect.fail(new SyncStorageError({ cause: "deadlock detected" })) : Effect.void,
+      ),
+      deleteRecordsOlderThan: () => Effect.void,
+    })
+
+    yield* Effect.gen(function* () {
+      yield* TestClock.adjust("3 days")
+
+      expect(yield* Ref.get(numberingRuns)).toBe(4)
+    }).pipe(Effect.provide(SyncMaintenance.layer({ numberLeftoversEvery: "1 day" }).pipe(Layer.provide(flakyStorage))))
+  }),
 )

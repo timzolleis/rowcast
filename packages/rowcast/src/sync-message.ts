@@ -31,7 +31,9 @@ export const WritesFinished = Schema.TaggedStruct("WritesFinished", {
   ),
 })
 
-export const SyncMessage = Schema.Union([RowsFrame, AudienceRefused, AudienceDropped, WritesFinished])
+export const SyncMessage = Schema.Union([RowsFrame, AudienceRefused, AudienceDropped, WritesFinished]).pipe(
+  Schema.toTaggedUnion("_tag"),
+)
 
 export type SyncMessage = typeof SyncMessage.Type
 

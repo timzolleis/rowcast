@@ -1,10 +1,12 @@
-import { Array, Context, Effect, Layer, Option, Schema } from "effect"
+import { Array, Context, Effect, Layer, Option, Predicate, Schema } from "effect"
 
 export type SyncMode = "eager" | "on-demand"
 
-export type AudienceKeyFields = Readonly<Record<string, Schema.Codec<string | number, string | number>>>
+export type AudienceKeyFields = Readonly<Record<string, Schema.Codec<unknown, unknown>>>
 
-export type AudienceKey<Fields extends AudienceKeyFields> = { readonly [Field in keyof Fields]: Fields[Field]["Type"] }
+export type ReservedAudienceKeyFields = { readonly key?: never; readonly audienceName?: never }
+
+export type AudienceKey<Fields extends AudienceKeyFields> = Schema.Struct<Fields>["Type"]
 
 export type AudienceValue<Name extends string, Fields extends AudienceKeyFields> = AudienceKey<Fields> & {
   readonly audienceName: Name
@@ -113,9 +115,25 @@ const implementationFromDefinition = <
 
 const decodeUriComponent = Option.liftThrowable(decodeURIComponent)
 
+const reservedKeyFieldNames: ReadonlyArray<string> = ["key", "audienceName"]
+
+const keyFieldText = (input: { readonly keyTree: Schema.StringTree; readonly fieldName: string }) => {
+  const fieldText = Predicate.hasProperty(input.keyTree, input.fieldName) ? input.keyTree[input.fieldName] : undefined
+
+  if (!Predicate.isString(fieldText)) {
+    throw new Error(`rowcast: the audience key field "${input.fieldName}" must encode to one string`)
+  }
+
+  return fieldText
+}
+
 const Service =
   <Self, Options extends { readonly requires?: unknown } = {}>() =>
-  <const Name extends string, const Fields extends AudienceKeyFields, const Mode extends SyncMode>(
+  <
+    const Name extends string,
+    const Fields extends AudienceKeyFields & ReservedAudienceKeyFields,
+    const Mode extends SyncMode,
+  >(
     audienceName: Name,
     definition: { readonly key: Fields; readonly syncMode: Mode },
   ): AudienceClass<Self, Name, Fields, Mode, AudienceRequirement<Options>> => {
@@ -128,23 +146,27 @@ const Service =
     )
 
     const fieldNames = Object.keys(definition.key)
+    const reservedFieldNames = fieldNames.filter((fieldName) => reservedKeyFieldNames.includes(fieldName))
 
-    const make = (key: AudienceKey<Fields>): Value => ({
-      ...key,
-      audienceName,
-      key: [audienceName, ...fieldNames.map((fieldName) => encodeURIComponent(String(key[fieldName] ?? "")))].join(
-        keySeparator,
-      ),
-    })
+    if (reservedFieldNames.length > 0) {
+      throw new Error(`rowcast: the audience "${audienceName}" has a key field named ${reservedFieldNames.join(", ")}`)
+    }
 
-    const decodeKeyValue = (fieldName: string, keyPart: string): Option.Option<string | number> => {
-      const fieldSchema = definition.key[fieldName]
+    const keyCodec = Schema.toCodecStringTree(Schema.Struct(definition.key))
+    const encodeKeyTree = Schema.encodeSync(keyCodec)
+    const decodeKeyTree = Schema.decodeUnknownOption(keyCodec)
 
-      if (fieldSchema === undefined) return Option.none()
+    const make = (key: AudienceKey<Fields>): Value => {
+      const keyTree = encodeKeyTree(key)
 
-      const decodeField = Schema.decodeUnknownOption(fieldSchema)
-
-      return Option.orElse(Option.flatMap(decodeUriComponent(keyPart), decodeField), () => decodeField(Number(keyPart)))
+      return {
+        ...key,
+        audienceName,
+        key: [
+          audienceName,
+          ...fieldNames.map((fieldName) => encodeURIComponent(keyFieldText({ keyTree, fieldName }))),
+        ].join(keySeparator),
+      }
     }
 
     const decodeKey = (keyText: string): Option.Option<Value> => {
@@ -152,17 +174,13 @@ const Service =
 
       if (keyAudienceName !== audienceName || keyParts.length !== fieldNames.length) return Option.none()
 
-      const keyValues = Option.all(
-        fieldNames.map((fieldName, fieldIndex) => decodeKeyValue(fieldName, keyParts[fieldIndex] ?? "")),
-      )
-
-      return Option.map(keyValues, (values) =>
-        // SAFETY: each value was decoded with its own field's schema, in field order.
-        make(
-          Object.fromEntries(
-            fieldNames.map((fieldName, fieldIndex) => [fieldName, values[fieldIndex]]),
-          ) as AudienceKey<Fields>,
+      return Option.all(keyParts.map(decodeUriComponent)).pipe(
+        Option.flatMap((fieldTexts) =>
+          decodeKeyTree(
+            Object.fromEntries(fieldNames.map((fieldName, fieldIndex) => [fieldName, fieldTexts[fieldIndex]])),
+          ),
         ),
+        Option.map(make),
       )
     }
 

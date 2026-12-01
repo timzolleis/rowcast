@@ -1,6 +1,7 @@
-import { Equal, HashMap, Match, Option, Schema } from "effect"
+import { Equal, HashMap, Option, Schema } from "effect"
 import type { SyncMode } from "../audience.ts"
-import type { SyncMessage, SyncRequest } from "../sync-message.ts"
+import { SyncMessage } from "../sync-message.ts"
+import type { SyncRequest } from "../sync-message.ts"
 import type { SyncVersion } from "../sync-version.ts"
 
 export type ClientView = { readonly name: string; readonly audienceName: string; readonly syncMode: SyncMode }
@@ -105,63 +106,61 @@ export const stateAfterMessage = (input: {
 }): ClientState => {
   const { state, views } = input
 
-  const nextState = Match.value(input.message).pipe(
-    Match.tagsExhaustive({
-      RowsFrame: (rowsFrame) => {
-        const framePairKey = viewAudiencePair(rowsFrame)
+  const nextState = SyncMessage.match(input.message, {
+    RowsFrame: (rowsFrame) => {
+      const framePairKey = viewAudiencePair(rowsFrame)
 
-        const confirmedRows = Option.getOrElse(
-          HashMap.get(state.confirmedRowsPerPairKey, framePairKey),
-          () => emptyConfirmedRows,
-        )
+      const confirmedRows = Option.getOrElse(
+        HashMap.get(state.confirmedRowsPerPairKey, framePairKey),
+        () => emptyConfirmedRows,
+      )
 
-        const encodedRowPerId = new Map(rowsFrame.resets ? [] : confirmedRows.encodedRowPerId)
+      const encodedRowPerId = new Map(rowsFrame.resets ? [] : confirmedRows.encodedRowPerId)
 
-        for (const { id, row } of rowsFrame.changed) encodedRowPerId.set(id, row)
+      for (const { id, row } of rowsFrame.changed) encodedRowPerId.set(id, row)
 
-        for (const removedId of rowsFrame.removedIds) encodedRowPerId.delete(removedId)
+      for (const removedId of rowsFrame.removedIds) encodedRowPerId.delete(removedId)
 
-        return {
-          ...state,
-          confirmedRowsPerPairKey: HashMap.set(state.confirmedRowsPerPairKey, framePairKey, {
-            encodedRowPerId,
-            cursor:
-              rowsFrame.cursor > 0
-                ? Option.some(rowsFrame.cursor)
-                : rowsFrame.resets
-                  ? Option.none()
-                  : confirmedRows.cursor,
-          }),
-          pendingWrites: state.pendingWrites.map((pendingWrite) =>
-            rowsFrame.confirmedWriteIds.includes(pendingWrite.writeId)
-              ? { ...pendingWrite, confirmedPairKeys: [...pendingWrite.confirmedPairKeys, framePairKey] }
-              : pendingWrite,
-          ),
-        }
-      },
-      AudienceDropped: (audienceDropped) => ({
+      return {
         ...state,
-        confirmedRowsPerPairKey: HashMap.remove(state.confirmedRowsPerPairKey, viewAudiencePair(audienceDropped)),
-      }),
-      AudienceRefused: (audienceRefused) => ({
-        ...state,
-        refusedAudienceKeys: [...state.refusedAudienceKeys, audienceRefused.audienceKey],
-      }),
-      WritesFinished: (writesFinished) => ({
-        ...state,
-        pendingWrites: state.pendingWrites.map((pendingWrite) => {
-          const finishedWrite = writesFinished.writes.find(({ writeId }) => writeId === pendingWrite.writeId)
-
-          return finishedWrite === undefined
-            ? pendingWrite
-            : {
-                ...pendingWrite,
-                touchedPairKeys: Option.some(finishedWrite.changedViewAudiences.map(viewAudiencePair)),
-              }
+        confirmedRowsPerPairKey: HashMap.set(state.confirmedRowsPerPairKey, framePairKey, {
+          encodedRowPerId,
+          cursor:
+            rowsFrame.cursor > 0
+              ? Option.some(rowsFrame.cursor)
+              : rowsFrame.resets
+                ? Option.none()
+                : confirmedRows.cursor,
         }),
+        pendingWrites: state.pendingWrites.map((pendingWrite) =>
+          rowsFrame.confirmedWriteIds.includes(pendingWrite.writeId)
+            ? { ...pendingWrite, confirmedPairKeys: [...pendingWrite.confirmedPairKeys, framePairKey] }
+            : pendingWrite,
+        ),
+      }
+    },
+    AudienceDropped: (audienceDropped) => ({
+      ...state,
+      confirmedRowsPerPairKey: HashMap.remove(state.confirmedRowsPerPairKey, viewAudiencePair(audienceDropped)),
+    }),
+    AudienceRefused: (audienceRefused) => ({
+      ...state,
+      refusedAudienceKeys: [...state.refusedAudienceKeys, audienceRefused.audienceKey],
+    }),
+    WritesFinished: (writesFinished) => ({
+      ...state,
+      pendingWrites: state.pendingWrites.map((pendingWrite) => {
+        const finishedWrite = writesFinished.writes.find(({ writeId }) => writeId === pendingWrite.writeId)
+
+        return finishedWrite === undefined
+          ? pendingWrite
+          : {
+              ...pendingWrite,
+              touchedPairKeys: Option.some(finishedWrite.changedViewAudiences.map(viewAudiencePair)),
+            }
       }),
     }),
-  )
+  })
 
   return withoutSettledWrites(nextState, views)
 }

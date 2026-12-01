@@ -1,9 +1,11 @@
 import { Effect, Schema, Stream } from "effect"
+import type { Duration } from "effect"
 import { HttpApiEndpoint, HttpApiSchema } from "effect/http-api"
 import { Rpc } from "effect/rpc"
 import { CurrentClientWrite } from "./current-client-write.ts"
 import type { AudienceClass, AudienceKeyFields, SyncMode, TaggedEvent } from "./audience.ts"
 import { SyncStorage } from "./server/sync-storage.ts"
+import type { SyncStorageError } from "./server/sync-storage.ts"
 import { openSyncStream } from "./server/sync-stream.ts"
 import type { ViewReaders } from "./server/sync-stream.ts"
 import type { SyncWake } from "./server/sync-wake.ts"
@@ -16,10 +18,18 @@ const defaultPageSize = 500
 const syncRpc = <const Name extends string>(name: Name) =>
   Rpc.make(name, { payload: SyncRequest, success: SyncMessage, stream: true })
 
-const syncEndpoint = <const Name extends string, const Path extends `/${string}`>(name: Name, path: Path) =>
+const defaultKeepAlive = "15 seconds"
+
+export type SyncEndpointOptions = { readonly keepAlive?: Duration.Input | undefined }
+
+const syncEndpoint = <const Name extends string, const Path extends `/${string}`>(
+  name: Name,
+  path: Path,
+  options?: SyncEndpointOptions,
+) =>
   HttpApiEndpoint.post(name, path, {
     payload: SyncRequest,
-    success: HttpApiSchema.StreamSse({ data: Schema.toCodecJson(SyncMessage) }),
+    success: HttpApiSchema.StreamSse({ data: SyncMessage, keepAlive: options?.keepAlive ?? defaultKeepAlive }),
   })
 
 export type RowcastOptions = { readonly pageSize: number }
@@ -52,7 +62,9 @@ export interface Rowcast<Name extends string, ViewService, StreamRequirements> {
     ViewService | SyncedViewService<AddedName>,
     StreamRequirements | SyncedViewService<AddedName> | AudienceSelf | Requires
   >
-  readonly publish: (eventOrChange: TaggedEvent | ViewChange) => Effect.Effect<void, never, SyncStorage | ViewService>
+  readonly publish: (
+    eventOrChange: TaggedEvent | ViewChange,
+  ) => Effect.Effect<void, SyncStorageError, SyncStorage | ViewService>
   readonly stream: (
     request: SyncRequest,
   ) => Stream.Stream<SyncMessage, never, StreamRequirements | SyncStorage | SyncWake>
@@ -60,7 +72,10 @@ export interface Rowcast<Name extends string, ViewService, StreamRequirements> {
     readonly payload: SyncRequest
   }) => Effect.Effect<Stream.Stream<SyncMessage>, never, StreamRequirements | SyncStorage | SyncWake>
   readonly rpc: ReturnType<typeof syncRpc<Name>>
-  readonly endpoint: <const Path extends `/${string}`>(path: Path) => ReturnType<typeof syncEndpoint<Name, Path>>
+  readonly endpoint: <const Path extends `/${string}`>(
+    path: Path,
+    options?: SyncEndpointOptions,
+  ) => ReturnType<typeof syncEndpoint<Name, Path>>
 }
 
 const makeWithViews = <Name extends string, ViewService, StreamRequirements>(
@@ -151,7 +166,7 @@ const makeWithViews = <Name extends string, ViewService, StreamRequirements>(
       ),
     ),
   rpc: syncRpc(name),
-  endpoint: (path) => syncEndpoint(name, path),
+  endpoint: (path, endpointOptions) => syncEndpoint(name, path, endpointOptions),
 })
 
 const make = <const Name extends string>(

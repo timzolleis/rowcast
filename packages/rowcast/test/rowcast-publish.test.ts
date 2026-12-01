@@ -1,5 +1,5 @@
 import { PgliteClient } from "@effect/sql-pglite"
-import { expect, layer } from "@effect/vitest"
+import { expect, it, layer } from "@effect/vitest"
 import { Effect, Layer, Option } from "effect"
 import { SqlClient } from "effect/sql"
 import { CurrentClientWrite } from "../src/current-client-write.ts"
@@ -26,8 +26,6 @@ const TestLayer = Layer.mergeAll(NotesLayer, DocumentsLayer, PgSyncStorage.layer
 
 const reset = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
-
-  yield* PgSyncStorage.createTables
 
   yield* sql`truncate sync_pending_changes, sync_version_counters, sync_row_versions, sync_write_rows,
     sync_finished_writes`.pipe(Effect.orDie)
@@ -97,3 +95,19 @@ layer(TestLayer)("Rowcast.publish", (it) => {
     }),
   )
 })
+
+it.effect("a storage error fails publish with SyncStorageError, which the caller can retry", () =>
+  Effect.gen(function* () {
+    const publishError = yield* AppSync.publish(
+      NoteWrittenEvent.make({ organizationId: "org_1", noteId: "note_7" }),
+    ).pipe(Effect.flip)
+
+    expect(publishError._tag).toBe("SyncStorageError")
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(NotesLayer, DocumentsLayer, PgSyncStorage.layerStorage({ prefix: "never_migrated" })).pipe(
+        Layer.provideMerge(Layer.mergeAll(PgliteClient.layer(), SyncWake.layerMemory, AppStore.layer)),
+      ),
+    ),
+  ),
+)

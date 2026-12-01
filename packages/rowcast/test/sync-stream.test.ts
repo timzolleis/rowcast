@@ -1,14 +1,16 @@
 import { PgliteClient } from "@effect/sql-pglite"
 import { expect, layer } from "@effect/vitest"
-import { Duration, Effect, Exit, Layer, Option, Queue, Ref, Stream } from "effect"
+import { Array, Deferred, Duration, Effect, Exit, Layer, Option, Queue, Ref, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { SqlClient } from "effect/sql"
 import { CurrentClientWrite } from "../src/current-client-write.ts"
+import { RowSelection } from "../src/row-selection.ts"
 import { PgSyncStorage } from "../src/server/pg-sync-storage.ts"
-import { SyncStorage } from "../src/server/sync-storage.ts"
-import { openSyncStream } from "../src/server/sync-stream.ts"
+import { SyncStorage, SyncStorageError } from "../src/server/sync-storage.ts"
+import { messageBufferSize, openSyncStream } from "../src/server/sync-stream.ts"
+import type { ViewAudienceReader } from "../src/server/sync-stream.ts"
 import { SyncWake } from "../src/server/sync-wake.ts"
-import type { SyncMessage, SyncRequest } from "../src/sync-message.ts"
+import type { SyncedRow, SyncMessage, SyncRequest } from "../src/sync-message.ts"
 import { SyncVersion } from "../src/sync-version.ts"
 import {
   AppStore,
@@ -41,8 +43,6 @@ const emptyRequest: SyncRequest = {
 const reset = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
   const appStore = yield* AppStore
-
-  yield* PgSyncStorage.createTables
 
   yield* sql`truncate sync_pending_changes, sync_version_counters, sync_row_versions, sync_write_rows,
     sync_finished_writes`.pipe(Effect.orDie)
@@ -324,5 +324,155 @@ layer(TestLayer)("Rowcast.stream", (it) => {
         },
       ])
     }),
+  )
+
+  it.effect("a storage error ends the stream instead of failing it", () =>
+    Effect.gen(function* () {
+      yield* reset
+
+      const syncStorage = yield* SyncStorage
+
+      const failingStorage = SyncStorage.of({
+        ...syncStorage,
+        getFinishedWriteSequence: () => Effect.fail(new SyncStorageError({ cause: "the database is down" })),
+      })
+
+      const streamExit = yield* AppSync.stream(emptyRequest).pipe(
+        Stream.runCollect,
+        Effect.provideService(SyncStorage, failingStorage),
+        Effect.provideService(CurrentUser, currentUser),
+        Effect.exit,
+      )
+
+      expect(streamExit).toEqual(Exit.succeed([]))
+    }),
+  )
+
+  it.effect("a client that stops reading stops the reads after the buffer is full", () =>
+    Effect.gen(function* () {
+      yield* reset
+
+      const pageReads = yield* Ref.make(0)
+
+      const noteRows: ReadonlyArray<SyncedRow> = Array.makeBy(100, (noteIndex) => ({
+        id: `note_${String(noteIndex).padStart(3, "0")}`,
+        row: {},
+      }))
+
+      const pagingReader: ViewAudienceReader = {
+        view: { name: "Notes" },
+        audience: { key: "Organization:org_1" },
+        listRows: (selection) =>
+          Effect.as(
+            Ref.update(pageReads, (readCount) => readCount + 1),
+            RowSelection.$match(selection, {
+              RowsWithIds: () => [],
+              RowsPage: ({ lastId }) =>
+                noteRows
+                  .filter(({ id }) =>
+                    Option.match(lastId, { onNone: () => true, onSome: (pageLastId) => id > pageLastId }),
+                  )
+                  .slice(0, 1),
+            }),
+          ),
+      }
+
+      const pullMessages = yield* Stream.toPull(
+        openSyncStream({
+          pageSize: 1,
+          request: emptyRequest,
+          viewReaders: [() => Effect.succeed({ readers: [pagingReader], refusedKeys: [] })],
+        }),
+      )
+
+      yield* pullMessages
+      yield* Effect.forEach(Array.range(1, 500), () => Effect.yieldNow, { discard: true })
+
+      expect(yield* Ref.get(pageReads)).toBeLessThanOrEqual(2 * messageBufferSize + 2)
+    }).pipe(Effect.scoped),
+  )
+
+  it.effect("a burst of changes during a read causes one more read, and none is lost", () =>
+    Effect.gen(function* () {
+      yield* reset
+
+      const syncStorage = yield* SyncStorage
+      const versionReads = yield* Ref.make(0)
+      const changeReadStarted = yield* Deferred.make<void>()
+      const changeReadReleased = yield* Deferred.make<void>()
+      const messages = yield* Queue.unbounded<SyncMessage>()
+
+      const countingStorage = SyncStorage.of({
+        ...syncStorage,
+        listRowVersionsAfter: (input) =>
+          Effect.andThen(
+            Ref.update(versionReads, (readCount) => readCount + 1),
+            syncStorage.listRowVersionsAfter(input),
+          ),
+      })
+
+      const gatedReader: ViewAudienceReader = {
+        view: { name: "Notes" },
+        audience: { key: "Organization:org_1" },
+        listRows: (selection) =>
+          RowSelection.$match(selection, {
+            RowsPage: () => Effect.succeed([]),
+            RowsWithIds: ({ ids }) =>
+              Effect.gen(function* () {
+                if (ids.includes("note_1")) {
+                  yield* Deferred.succeed(changeReadStarted, undefined)
+                  yield* Deferred.await(changeReadReleased)
+                }
+
+                return ids.map((id) => ({ id, row: {} }))
+              }),
+          }),
+      }
+
+      const recordNoteChange = (noteId: string) =>
+        syncStorage.recordChanges({
+          changes: [{ view: { name: "Notes" }, audience: { key: "Organization:org_1" }, ids: [noteId] }],
+          clientWrite: Option.none(),
+        })
+
+      const takeChangedIdsUntil = (
+        lastNoteId: string,
+        takenIds: ReadonlyArray<string> = [],
+      ): Effect.Effect<ReadonlyArray<string>> =>
+        Effect.flatMap(Queue.take(messages), (message) => {
+          const changedIds = [...takenIds, ...("changed" in message ? message.changed.map(({ id }) => id) : [])]
+
+          return changedIds.includes(lastNoteId)
+            ? Effect.succeed(changedIds)
+            : takeChangedIdsUntil(lastNoteId, changedIds)
+        })
+
+      yield* Effect.forkScoped(
+        Stream.runForEach(
+          openSyncStream({
+            pageSize: 100,
+            request: emptyRequest,
+            viewReaders: [() => Effect.succeed({ readers: [gatedReader], refusedKeys: [] })],
+          }),
+          (message) => Queue.offer(messages, message),
+        ).pipe(Effect.provideService(SyncStorage, countingStorage)),
+      )
+
+      yield* Queue.take(messages)
+      yield* recordNoteChange("note_1")
+      yield* Deferred.await(changeReadStarted)
+
+      const burstNoteIds = Array.makeBy(9, (noteIndex) => `note_${noteIndex + 2}`)
+
+      yield* Effect.forEach(burstNoteIds, recordNoteChange, { discard: true })
+      yield* Deferred.succeed(changeReadReleased, undefined)
+
+      expect(yield* takeChangedIdsUntil("note_10")).toEqual(["note_1", ...burstNoteIds])
+
+      yield* recordNoteChange("note_11")
+
+      expect(yield* takeChangedIdsUntil("note_11")).toEqual(["note_11"])
+      expect(yield* Ref.get(versionReads)).toBeLessThanOrEqual(4)
+    }).pipe(Effect.scoped),
   )
 })

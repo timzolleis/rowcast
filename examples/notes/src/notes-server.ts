@@ -96,14 +96,13 @@ const AppRpcsLayer = AppRpcs.toLayer(
   }),
 )
 
-const createTables = Effect.gen(function* () {
+const createNotesTable = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
 
-  yield* PgSyncStorage.createTables
   yield* sql`create table if not exists notes (id text primary key, organization_id text not null, title text not null)`
 }).pipe(Effect.orDie)
 
-const DatabaseLayer = Layer.effectDiscard(createTables).pipe(Layer.provideMerge(PgliteClient.layer()))
+const DatabaseLayer = Layer.effectDiscard(createNotesTable).pipe(Layer.provideMerge(PgliteClient.layer()))
 
 export const notesServerLayer = (port: number) =>
   HttpRouter.serve(RpcServer.layerHttp({ group: AppRpcs, path: "/rpc", protocol: "http" }), {

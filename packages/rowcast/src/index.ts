@@ -23,11 +23,15 @@ export { RowSelection } from "./row-selection.ts"
 
 export { Rowcast } from "./rowcast.ts"
 
+export type { SyncEndpointOptions } from "./rowcast.ts"
+
 export { PgSyncStorage } from "./server/pg-sync-storage.ts"
+
+export type { PgSyncStorageOptions } from "./server/pg-sync-storage.ts"
 
 export { SyncMaintenance } from "./server/sync-maintenance.ts"
 
-export { SyncStorage } from "./server/sync-storage.ts"
+export { SyncStorage, SyncStorageError } from "./server/sync-storage.ts"
 
 export { SyncWake } from "./server/sync-wake.ts"
 

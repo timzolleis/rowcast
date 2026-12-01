@@ -1,5 +1,5 @@
 import type { CollectionConfig } from "@tanstack/db"
-import { Cause, Effect, Exit, Fiber, Stream } from "effect"
+import { Cause, Effect, Exit, Stream } from "effect"
 import type { Context, ManagedRuntime } from "effect"
 import type { AnyAudienceClass, AudienceClassValue, SyncClientService, SyncedView, WatchedRowsChange } from "rowcast"
 
@@ -37,19 +37,20 @@ export const syncedCollectionOptions = <
 
       const watchState = { isCleanedUp: false }
 
-      const watchFiber = input.runtime.runFork(
+      const interruptWatch = input.runtime.runCallback(
         Effect.flatMap(Effect.service(input.syncClient), (syncClient) =>
           Stream.runForEach(syncClient.watchChanges(input.view, input.audience), applyRowsChange),
         ),
+        {
+          onExit: (watchExit) => {
+            if (Exit.isFailure(watchExit) && !watchState.isCleanedUp) fail(Cause.squash(watchExit.cause))
+          },
+        },
       )
-
-      watchFiber.addObserver((watchExit) => {
-        if (Exit.isFailure(watchExit) && !watchState.isCleanedUp) fail(Cause.squash(watchExit.cause))
-      })
 
       return () => {
         watchState.isCleanedUp = true
-        input.runtime.runFork(Fiber.interrupt(watchFiber))
+        interruptWatch()
       }
     },
   },

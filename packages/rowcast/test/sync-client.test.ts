@@ -1,11 +1,11 @@
 import "fake-indexeddb/auto"
 import { PgliteClient } from "@effect/sql-pglite"
-import { expect, it } from "@effect/vitest"
+import { expect, it, vi } from "@effect/vitest"
 import { Context, Data, Deferred, Effect, Exit, Fiber, Layer, Option, Queue, Ref, Schema, Scope, Stream } from "effect"
 import { Rpc, RpcGroup, RpcMiddleware, RpcTest } from "effect/rpc"
 import { layerIndexedDb } from "../src/client/indexed-db-sync-row-store.ts"
 import { SyncClient } from "../src/client/sync-client.ts"
-import { SyncLeader } from "../src/client/sync-leader.ts"
+import { PageEventTargets, SyncLeader } from "../src/client/sync-leader.ts"
 import { SyncRowStore } from "../src/client/sync-row-store.ts"
 import { PgSyncStorage } from "../src/server/pg-sync-storage.ts"
 import { SyncWake } from "../src/server/sync-wake.ts"
@@ -47,7 +47,9 @@ const RefuseRename = Rpc.make("RefuseRename", { error: RenameRefused })
 
 const TouchNothing = Rpc.make("TouchNothing")
 
-const AppRpcs = RpcGroup.make(RenameNote, RefuseRename, TouchNothing, AppSync.rpc)
+const ReadTraceId = Rpc.make("ReadTraceId", { success: Schema.String })
+
+const AppRpcs = RpcGroup.make(RenameNote, RefuseRename, TouchNothing, ReadTraceId, AppSync.rpc)
   .middleware(SessionRpc)
   .middleware(WriteConfirmationMiddleware.Rpc)
 
@@ -67,6 +69,7 @@ const AppRpcsLayer = AppRpcs.toLayer(
         }),
       RefuseRename: () => Effect.fail(new RenameRefused()),
       TouchNothing: () => Effect.void,
+      ReadTraceId: () => Effect.orDie(Effect.map(Effect.currentSpan, (handlerSpan) => handlerSpan.traceId)),
       AppSync: (request) => AppSync.stream(request),
     }
   }),
@@ -100,7 +103,7 @@ const TestLayer = AppSyncClientLayer.pipe(
   ),
   Layer.provideMerge(PgSyncStorage.layer),
   Layer.provideMerge(Layer.mergeAll(SyncWake.layerMemory, AppStore.layer, SyncRowStore.layerMemory)),
-  Layer.provideMerge(Layer.effectDiscard(PgSyncStorage.createTables).pipe(Layer.provideMerge(PgliteClient.layer()))),
+  Layer.provideMerge(PgliteClient.layer()),
 )
 
 class RowStatesEnded extends Data.TaggedError("RowStatesEnded")<{}> {}
@@ -403,7 +406,11 @@ clientTest(
   }),
 )
 
-const openTab = (input: { readonly browserName: string; readonly streamOpenCount: Ref.Ref<number> }) =>
+const openTab = (input: {
+  readonly browserName: string
+  readonly streamOpenCount: Ref.Ref<number>
+  readonly pageEventTargets?: PageEventTargets
+}) =>
   Effect.gen(function* () {
     const rpcClient = yield* AppRpcClient
 
@@ -414,7 +421,16 @@ const openTab = (input: { readonly browserName: string; readonly streamOpenCount
           rpcClient.AppSync(request),
         ),
       ),
-    ).pipe(Layer.provide(Layer.mergeAll(layerIndexedDb(input.browserName), SyncLeader.layerBrowser(input.browserName))))
+    ).pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          layerIndexedDb(input.browserName),
+          SyncLeader.layerBrowser(input.browserName).pipe(
+            Layer.provide(Layer.succeed(PageEventTargets, Option.fromUndefinedOr(input.pageEventTargets))),
+          ),
+        ),
+      ),
+    )
 
     const tabScope = yield* Scope.make()
     const tabContext = yield* Layer.buildWithScope(tabLayer, tabScope)
@@ -595,3 +611,116 @@ it("a group without the sync RPC is refused by the compiler", () => {
   // @ts-expect-error the group lacks AppSync.rpc
   expect(AppSyncClient.layerRpc(RpcsWithoutSync)).toBeDefined()
 })
+
+clientTest(
+  "an action's span is the parent of the span its send runs in, and the server handles the write in the same trace",
+  Effect.gen(function* () {
+    const syncClient = yield* AppSyncClient
+    const rpcClient = yield* AppRpcClient
+
+    const tracedWrite = syncClient.action(Notes, {
+      optimistic: (noteId: string, notes) => notes.update(noteId, (note) => ({ ...note, title: "Traced" })),
+      send: () => Effect.all([Effect.currentSpan, rpcClient.ReadTraceId()]).pipe(Effect.withSpan("test.send")),
+    })
+
+    const [sendSpan, serverTraceId] = yield* tracedWrite("note_1")
+
+    expect(Option.getOrUndefined(sendSpan.parent)).toMatchObject({
+      name: "SyncClient.action",
+      traceId: sendSpan.traceId,
+    })
+    expect(serverTraceId).toBe(sendSpan.traceId)
+  }),
+)
+
+const makePageEventTargets = () => ({ window: new EventTarget(), document: new EventTarget() })
+
+const dispatchPageEvent = (eventTarget: EventTarget, eventType: string) =>
+  Effect.sync(() => eventTarget.dispatchEvent(new Event(eventType)))
+
+clientTest(
+  "the tab that holds the stream gives it up on pagehide so another tab takes over, and leads again after pageshow",
+  Effect.gen(function* () {
+    const rpcClient = yield* AppRpcClient
+    const streamOpenCount = yield* Ref.make(0)
+    const hiddenPage = makePageEventTargets()
+    const hiddenTab = yield* openTab({ browserName: "page-hidden", streamOpenCount, pageEventTargets: hiddenPage })
+    const otherTab = yield* openTab({ browserName: "page-hidden", streamOpenCount })
+    const hiddenTabStates = yield* collectRowStates(hiddenTab.syncClient.watch(Notes, organizationOne))
+    const otherTabStates = yield* collectRowStates(otherTab.syncClient.watch(Notes, organizationOne))
+
+    yield* rpcClient.RenameNote({ noteId: "note_1", title: "One" })
+    yield* takeUntil(otherTabStates, hasTitles("One"))
+    yield* dispatchPageEvent(hiddenPage.window, "pagehide")
+    yield* rpcClient.RenameNote({ noteId: "note_1", title: "Two" })
+    yield* takeUntil(otherTabStates, hasTitles("Two"))
+
+    expect(yield* Ref.get(streamOpenCount)).toBe(2)
+
+    yield* dispatchPageEvent(hiddenPage.window, "pageshow")
+    yield* otherTab.closeTab
+    yield* rpcClient.RenameNote({ noteId: "note_1", title: "Three" })
+    yield* takeUntil(hiddenTabStates, hasTitles("Three"))
+
+    expect(yield* Ref.get(streamOpenCount)).toBe(3)
+
+    yield* hiddenTab.closeTab
+  }),
+)
+
+clientTest(
+  "a frozen tab releases the leader lock before the page freezes",
+  Effect.gen(function* () {
+    const streamOpenCount = yield* Ref.make(0)
+    const frozenPage = makePageEventTargets()
+    const frozenTab = yield* openTab({ browserName: "page-frozen", streamOpenCount, pageEventTargets: frozenPage })
+
+    yield* Stream.runHead(frozenTab.syncClient.watch(Notes, organizationOne))
+
+    const isLeaderLockFree = yield* Effect.promise(async () => {
+      frozenPage.document.dispatchEvent(new Event("freeze"))
+
+      for (const microtaskTurn of [1, 2, 3, 4, 5]) await Promise.resolve(microtaskTurn)
+
+      return navigator.locks.request(
+        "rowcast:page-frozen:leader",
+        { ifAvailable: true },
+        (grantedLock) => grantedLock !== null,
+      )
+    })
+
+    expect(isLeaderLockFree).toBe(true)
+
+    yield* frozenTab.closeTab
+  }),
+)
+
+clientTest(
+  "a client starts and writes where crypto.randomUUID is missing, as in a page served over plain HTTP",
+  Effect.gen(function* () {
+    yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        vi.spyOn(crypto, "randomUUID").mockImplementation(() => {
+          throw new TypeError("crypto.randomUUID is only available in secure contexts")
+        }),
+      ),
+      (randomUuidSpy) => Effect.sync(() => randomUuidSpy.mockRestore()),
+    )
+
+    const rpcClient = yield* AppRpcClient
+    const streamOpenCount = yield* Ref.make(0)
+    const insecureTab = yield* openTab({ browserName: "insecure-context", streamOpenCount })
+
+    const renameNote = insecureTab.syncClient.action(Notes, {
+      optimistic: (input: { readonly noteId: string; readonly title: string }, notes) =>
+        notes.update(input.noteId, (note) => ({ ...note, title: input.title })),
+      send: (input) => rpcClient.RenameNote(input),
+    })
+
+    yield* renameNote({ noteId: "note_1", title: "Plain" })
+
+    expect(insecureTab.syncClient.clientId).toHaveLength(36)
+
+    yield* insecureTab.closeTab
+  }),
+)

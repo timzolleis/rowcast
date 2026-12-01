@@ -100,6 +100,7 @@ export const layerIndexedDb = (databaseName: string) =>
               ),
               queryBuilder.withTransaction({ tables: ["client"], mode: "readwrite" }),
               Effect.orDie,
+              Effect.withSpan("IndexedDbSyncRowStore.claimClientId"),
             ),
         loadRows: (input) => {
           const viewAudienceKey = viewAudienceRecordKey(input)
@@ -108,6 +109,9 @@ export const layerIndexedDb = (databaseName: string) =>
             Effect.map((storedRowsById) => storedRowsById.flat().map(syncedRowFromStored)),
             queryBuilder.withTransaction({ tables: ["rows"], mode: "readonly" }),
             Effect.orDie,
+            Effect.withSpan("IndexedDbSyncRowStore.loadRows", {
+              attributes: { "rowcast.view": input.viewName, "rowcast.audience": input.audienceKey },
+            }),
           )
         },
         loadViewAudiences: Effect.all([viewAudienceQuery.select(), syncedRowQuery.select()]).pipe(
@@ -123,6 +127,7 @@ export const layerIndexedDb = (databaseName: string) =>
           ),
           queryBuilder.withTransaction({ tables: ["viewAudiences", "rows"], mode: "readonly" }),
           Effect.orDie,
+          Effect.withSpan("IndexedDbSyncRowStore.loadViewAudiences"),
         ),
         saveRowsChange: (rowsChange) => {
           const viewAudienceKey = viewAudienceRecordKey(rowsChange)
@@ -146,7 +151,13 @@ export const layerIndexedDb = (databaseName: string) =>
               audienceKey: rowsChange.audienceKey,
               cursor: Option.getOrNull(rowsChange.cursor),
             })
-          }).pipe(queryBuilder.withTransaction({ tables: ["viewAudiences", "rows"], mode: "readwrite" }), Effect.orDie)
+          }).pipe(
+            queryBuilder.withTransaction({ tables: ["viewAudiences", "rows"], mode: "readwrite" }),
+            Effect.orDie,
+            Effect.withSpan("IndexedDbSyncRowStore.saveRowsChange", {
+              attributes: { "rowcast.view": rowsChange.viewName, "rowcast.audience": rowsChange.audienceKey },
+            }),
+          )
         },
         deleteViewAudience: (viewAudience) => {
           const viewAudienceKey = viewAudienceRecordKey(viewAudience)
@@ -158,6 +169,9 @@ export const layerIndexedDb = (databaseName: string) =>
             queryBuilder.withTransaction({ tables: ["viewAudiences", "rows"], mode: "readwrite" }),
             Effect.asVoid,
             Effect.orDie,
+            Effect.withSpan("IndexedDbSyncRowStore.deleteViewAudience", {
+              attributes: { "rowcast.view": viewAudience.viewName, "rowcast.audience": viewAudience.audienceKey },
+            }),
           )
         },
       })

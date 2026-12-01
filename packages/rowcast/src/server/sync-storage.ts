@@ -1,5 +1,5 @@
-import { Context } from "effect"
-import type { Duration, Effect, Option } from "effect"
+import { Cause, Context, Effect, Schema } from "effect"
+import type { Duration, Option } from "effect"
 import type { SyncVersion } from "../sync-version.ts"
 
 export type ViewAudience = {
@@ -18,36 +18,50 @@ export type FinishedWrite = {
   readonly changedViewAudiences: ReadonlyArray<{ readonly viewName: string; readonly audienceKey: string }>
 }
 
+export class SyncStorageError extends Schema.TaggedError<SyncStorageError>()(
+  "SyncStorageError",
+  { cause: Schema.Defect() },
+  { httpApiStatus: 503 },
+) {
+  static readonly refail = <Success, Failure, Requirements>(
+    effect: Effect.Effect<Success, Failure, Requirements>,
+  ): Effect.Effect<Success, SyncStorageError, Requirements> =>
+    Effect.catchCause(effect, (cause) => Effect.fail(new SyncStorageError({ cause: Cause.squash(cause) })))
+}
+
 export class SyncStorage extends Context.Service<
   SyncStorage,
   {
     recordChanges(input: {
       readonly changes: ReadonlyArray<ViewChange>
       readonly clientWrite: Option.Option<ClientWrite>
-    }): Effect.Effect<void>
-    numberLeftoverChanges: Effect.Effect<void>
+    }): Effect.Effect<void, SyncStorageError>
+    numberLeftoverChanges: Effect.Effect<void, SyncStorageError>
     listRowVersionsAfter(
       input: ViewAudience & { readonly cursor: SyncVersion; readonly limit: number },
-    ): Effect.Effect<ReadonlyArray<RowVersion>>
-    getLatestVersion(viewAudience: ViewAudience): Effect.Effect<SyncVersion>
-    getPurgedVersion(viewAudience: ViewAudience): Effect.Effect<SyncVersion>
+    ): Effect.Effect<ReadonlyArray<RowVersion>, SyncStorageError>
+    getLatestVersion(viewAudience: ViewAudience): Effect.Effect<SyncVersion, SyncStorageError>
+    getPurgedVersion(viewAudience: ViewAudience): Effect.Effect<SyncVersion, SyncStorageError>
     listConfirmedWriteIds(
       input: ViewAudience & {
         readonly clientId: string
         readonly cursor: SyncVersion
         readonly frameCursor: SyncVersion
       },
-    ): Effect.Effect<ReadonlyArray<string>>
-    recordFinishedWrite(clientWrite: ClientWrite): Effect.Effect<void>
+    ): Effect.Effect<ReadonlyArray<string>, SyncStorageError>
+    recordFinishedWrite(clientWrite: ClientWrite): Effect.Effect<void, SyncStorageError>
     listFinishedWrites(input: {
       readonly clientId: string
       readonly writeIds: ReadonlyArray<string>
-    }): Effect.Effect<ReadonlyArray<FinishedWrite>>
-    getFinishedWriteSequence(clientId: string): Effect.Effect<number>
-    listFinishedWritesAfter(input: { readonly clientId: string; readonly sequence: number }): Effect.Effect<{
-      readonly finishedWrites: ReadonlyArray<FinishedWrite>
-      readonly sequence: number
-    }>
-    deleteRecordsOlderThan(retention: Duration.Duration): Effect.Effect<void>
+    }): Effect.Effect<ReadonlyArray<FinishedWrite>, SyncStorageError>
+    getFinishedWriteSequence(clientId: string): Effect.Effect<number, SyncStorageError>
+    listFinishedWritesAfter(input: { readonly clientId: string; readonly sequence: number }): Effect.Effect<
+      {
+        readonly finishedWrites: ReadonlyArray<FinishedWrite>
+        readonly sequence: number
+      },
+      SyncStorageError
+    >
+    deleteRecordsOlderThan(retention: Duration.Duration): Effect.Effect<void, SyncStorageError>
   }
 >()("rowcast/SyncStorage") {}

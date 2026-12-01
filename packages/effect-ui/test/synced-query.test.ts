@@ -1,6 +1,6 @@
 import { Query } from "@effect/ui"
 import { expect, it } from "@effect/vitest"
-import { Context, Data, Effect, Layer, Queue, Schedule, Schema, Stream } from "effect"
+import { Context, Data, Deferred, Effect, Layer, Queue, Schedule, Schema, Stream } from "effect"
 import {
   Audience,
   AudienceRefused,
@@ -127,4 +127,36 @@ it.live("a synced query of a refused audience fails with WatchRefused", () =>
     expect(watchRefused).toBeInstanceOf(WatchRefused)
     expect(watchRefused.audienceKey).toBe(batchOne.key)
   }).pipe(Effect.provide(TestLayer)),
+)
+
+class ShortLivedDocumentsQuery extends SyncedQuery.Service<ShortLivedDocumentsQuery>()(
+  "documents/ShortLivedDocumentsQuery",
+  { syncClient: AppSyncClient, view: Documents, idleTimeToLive: "20 millis" },
+) {}
+
+it.live("a synced query stops watching its audience once it has been unused for its idleTimeToLive", () =>
+  Effect.gen(function* () {
+    const watchEnded = yield* Deferred.make<void>()
+
+    const StubSyncClientLayer = Layer.succeed(
+      AppSyncClient,
+      AppSyncClient.of({
+        clientId: "client_1",
+        watch: () =>
+          Stream.concat(Stream.make([]), Stream.never).pipe(Stream.ensuring(Deferred.succeed(watchEnded, undefined))),
+        watchChanges: () => Stream.never,
+        action: (syncedView, definition) => definition.send,
+      }),
+    )
+
+    const documents = yield* ShortLivedDocumentsQuery.get({ batchId: "batch_1" }).pipe(
+      Effect.tap(Deferred.await(watchEnded)),
+      Effect.timeout("2 seconds"),
+      Effect.provide(
+        Layer.merge(ShortLivedDocumentsQuery.layer, Query.layer()).pipe(Layer.provide(StubSyncClientLayer)),
+      ),
+    )
+
+    expect(documents).toEqual([])
+  }),
 )

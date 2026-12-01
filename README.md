@@ -37,6 +37,7 @@ export class BatchAudience extends Audience.Service<BatchAudience, { requires: C
 
 - `eager`: synced as soon as the client connects.
 - `on-demand`: synced while the client watches it.
+- `key`: fields of any schema whose string form (`Schema.toCodecStringTree`) is one string: strings, numbers, brands, `DateTimeUtc`. A key field named `key` or `audienceName` does not compile.
 - `requires`: what the stream needs per connection. Your transport middleware provides it.
 - `Audience.Public`: everyone.
 
@@ -166,14 +167,18 @@ const NotesGroupLayer = handlers.pipe(Layer.provide(WriteConfirmationMiddleware.
 
 `WriteConfirmationMiddleware` ties each write to the client that made it, so that client's optimistic rows get confirmed. Like every Effect middleware it is a definition you add to the group and a layer you provide.
 
-| Helper                    | Is                       | Use                                |
-| ------------------------- | ------------------------ | ---------------------------------- |
-| `AppSync.stream(request)` | a `Stream`               | any transport, and the RPC handler |
-| `AppSync.rpc`             | a streaming `Rpc`        | add to an `RpcGroup`               |
-| `AppSync.endpoint(path)`  | an SSE `HttpApiEndpoint` | add to an `HttpApiGroup`           |
-| `AppSync.handleEndpoint`  | that endpoint's handler  | pass to `handlers.handle`          |
+| Helper                             | Is                       | Use                                |
+| ---------------------------------- | ------------------------ | ---------------------------------- |
+| `AppSync.stream(request)`          | a `Stream`               | any transport, and the RPC handler |
+| `AppSync.rpc`                      | a streaming `Rpc`        | add to an `RpcGroup`               |
+| `AppSync.endpoint(path, options?)` | an SSE `HttpApiEndpoint` | add to an `HttpApiGroup`           |
+| `AppSync.handleEndpoint`           | that endpoint's handler  | pass to `handlers.handle`          |
 
 An `HttpApi` middleware applies to the endpoints added before it, so add it after the last `.add`.
+
+The SSE endpoint writes a keep-alive comment every 15 seconds, so proxies keep an idle stream open. `AppSync.endpoint("/sync", { keepAlive: "30 seconds" })` changes it.
+
+`WriteConfirmationMiddleware` fails a write with `SyncStorageError` when it cannot record that the write finished; it is in each RPC's and endpoint's errors.
 
 ### 8. Tell sync about your writes
 
@@ -183,7 +188,12 @@ Give it storage, once:
 const SyncStorageLayer = PgSyncStorage.layer.pipe(Layer.provide(SyncWake.layerMemory))
 ```
 
-It uses your `SqlClient`, so it joins your transactions. `PgSyncStorage.createTables` creates its tables. `SyncWake` tells open streams that something changed; the memory layer is for one server process.
+It uses your `SqlClient`, so it joins your transactions. `SyncWake` tells open streams that something changed; the memory layer is for one server process.
+
+- `PgSyncStorage.layer` runs its migrations, then serves. Its tables are `sync_*`, its migration history `sync_migrations`. `layerPrefixed({ prefix: "rowcast" })` names them `rowcast_*` instead.
+- To migrate in a deploy step with an owner role: `PgSyncStorage.layerMigrations(options)` there, `PgSyncStorage.layerStorage(options)` in the server.
+- It ignores your `SqlClient`'s name transforms.
+- A database error fails with `SyncStorageError`. In `publish` it fails your transaction, so you can retry it.
 
 With several server processes, wake them all through Postgres `LISTEN`/`NOTIFY` instead:
 
@@ -205,6 +215,7 @@ const SyncMaintenanceLayer = SyncMaintenance.layer({ keepRecordsFor: "30 days" }
 
 - It numbers changes whose numbering never ran, because the server stopped right after a commit. Without it such a change waits for the next write to the same view and audience.
 - It deletes change records older than `keepRecordsFor`. A client that was away longer loads its rows from the start.
+- A failed run is logged as a warning; the next one runs on schedule.
 
 Then hand it your events where you already append them, once:
 
@@ -277,6 +288,7 @@ const SyncLeaderLayer = SyncLeader.layerBrowser("app-sync")
 - One tab holds the stream and writes the store. The other tabs read the changed rows from the store when it tells them.
 - What the other tabs watch, and the writes they wait on, go through the one stream. When the tab that holds it closes, another tab takes over.
 - It needs a store all tabs share, so use it with the IndexedDB store and the same name; with the memory store the client refuses to start. A store of your own must have committed a change, visible to other tabs, before `saveRowsChange` returns.
+- A tab whose page is frozen (`freeze`) or left for the back/forward cache (`pagehide`) gives up the stream in that event, so another tab takes it. After `resume` or `pageshow` it takes part again. Where there is no `document` (Node, a worker), this does nothing.
 - Where the browser has no Web Locks, every tab opens its own stream.
 - Without it, every tab opens its own stream.
 
@@ -302,6 +314,8 @@ const renameNote = syncClient.action(Notes, {
 ```
 
 Each write gets an id. The optimistic row stays until the stream says that write is in, or `send` fails or is interrupted.
+
+Each call runs in a span, `SyncClient.action`, with `send` inside it. Effect's RPC and HTTP clients send the trace to the server, so one trace runs from the optimistic row to the server's write. The IndexedDB store's reads and writes have spans too (`IndexedDbSyncRowStore.*`).
 
 ### 4. Use it in your UI
 
@@ -354,10 +368,43 @@ NotesQuery.layer.pipe(Layer.provide(AppSyncClientLayer))
 ```
 
 - The query stays `Initial` until the first load and fails with `WatchRefused` for a refused audience.
+- An `on-demand` audience stays watched for 5 minutes after the last component that reads it leaves (the query cache's default). Set `idleTimeToLive` in the definition to change it; `tags` and `reactivityKeys` pass through to the stream query too.
 - A write is a plain `Command.Service` whose `toLayer` returns `syncClient.action(...)`. rowcast owns the optimistic rows, so the query's own patches stay unused.
+- A Command run ends with the component that issued it: a write issued from a component that unmounts, such as a dialog's form, is interrupted and its optimistic row is dropped. Issue writes from a component that outlives the form.
 - `@effect/ui` is version 0.0.0; the adapter is built against one build of it.
 
-Not built: `Atom` and plain React.
+**Atom** (`@rowcast/atom`): an atom per view and audience, and a function atom per action, on Effect's atoms (`effect/reactivity`).
+
+```ts
+const memoMap = Layer.makeMemoMapUnsafe()
+const runtime = Atom.keepAlive(Atom.context({ memoMap })(AppClientLayer))
+const managedRuntime = ManagedRuntime.make(AppClientLayer, { memoMap })
+
+const notesAtom = syncedAtomFamily({ runtime, syncClient: AppSyncClient, view: Notes })
+
+const renameNoteAtom = syncedActionAtom({
+  runtime,
+  syncClient: AppSyncClient,
+  view: Notes,
+  optimistic: (rename: { noteId: string; title: string }, notes) =>
+    notes.update(rename.noteId, (note) => ({ ...note, title: rename.title })),
+  send: (rename) => Effect.flatMap(AppRpcClient, (rpcClient) => rpcClient.RenameNote(rename)),
+})
+
+// React, with @effect/atom-react
+const notes = useAtomValue(notesAtom(OrganizationAudience.make({ organizationId })))
+const renameNote = useAtomSet(renameNoteAtom)
+```
+
+- `notesAtom(audience)` is an `AsyncResult`: `Initial` until the first load, then `Success` with the rows. A refused audience fails it with `WatchRefused`. Equal audiences give the same atom.
+- `waiting` is false once the rows are loaded. The watch never ends, so the adapter clears the flag Effect sets on an open stream.
+- An `on-demand` audience is watched while its atom has readers, and for the registry's idle time after the last one: 400 ms in `@effect/atom-react`'s default registry, none in `AtomRegistry.make()`. Set it with `RegistryProvider`'s `defaultIdleTTL`, or per atom with `Atom.setIdleTTL`.
+- Keep the runtime alive with `Atom.keepAlive`. Without it the client, its stream and its tab leadership stop whenever no atom is mounted.
+- One memo map and one layer value give the atoms and a `ManagedRuntime` the same client.
+- Every call of an action atom runs to the end: a second call does not interrupt the first, and an unmounted component does not stop its write. The atom's value settles when all running calls have, so with `mode: "promise"` an overlapping call can resolve with another call's result.
+- rowcast owns the optimistic rows. Don't use `Atom.optimistic`, and don't refresh a view's atom after a write.
+
+Not built: plain React.
 
 ## How it works
 
@@ -366,6 +413,9 @@ Not built: `Atom` and plain React.
 - Many writes to one row leave one entry.
 - The stream reads entries after the client's cursor, then reads the rows as they are now.
 - First load pages through `list`, then follows the entries.
+- A stream holds at most 16 frames its client has not read, each at most `pageSize` rows (500 by default); then it stops reading until the client catches up.
+- Changes that arrive while a stream reads cause one more read, however many there were.
+- A database error ends the stream, logged as a warning; the client reconnects.
 - A write carries an id from the client; the stream confirms it in the same frame as its rows.
 - Watching a new audience restarts the stream: at once for the first, batched for the next ones.
 
@@ -373,21 +423,22 @@ Not built: `Atom` and plain React.
 
 Built and tested (`packages/rowcast/src`):
 
-- `Audience.Service`, with `make` and `toLayer` (steps 2 and 5).
+- `Audience.Service`, with `make` and `toLayer` (steps 2 and 5). A key with a number and a `DateTimeUtc` field round-trips through its key text; a key field named `key` or `audienceName` fails to compile and throws at definition.
 - `SyncedView.make`, with `toLayer`, `changedOn` and `changed` (steps 3 and 6).
 - `Rowcast.make(...).add(...)` and `publish` (steps 4 and 8).
-- `AppSync.stream(request)` (step 7): first load in pages, changes after a cursor, removed rows, write confirmations in the frame, watched audiences, refused and dropped audiences.
-- `SyncStorage`, the storage port, and `PgSyncStorage`, its Postgres adapter: versions assigned after commit, write confirmations, leftovers, retention.
-- `SyncMaintenance`: numbers leftover changes and deletes old records on a schedule. A cursor older than the deleted versions, or newer than the server's newest version, gets a first load.
+- `AppSync.stream(request)` (step 7): first load in pages, changes after a cursor, removed rows, write confirmations in the frame, watched audiences, refused and dropped audiences. A client that stops reading stops the reads once the buffer is full; a burst of changes during a read causes one more read and loses none; a storage error ends the stream.
+- `SyncStorage`, the storage port, and `PgSyncStorage`, its Postgres adapter: versions assigned after commit, write confirmations, leftovers, retention, versions and finished writes from 10 up in number order. Migrations: the first creates the `sync_*` tables; a prefix and a client with name transforms keep their own tables and columns. A storage error fails `publish` and a write's confirmation with `SyncStorageError`.
+- `SyncMaintenance`: numbers leftover changes and deletes old records on a schedule, and keeps running after a failed run. A cursor older than the deleted versions, or newer than the server's newest version, gets a first load.
 - `SyncWake`, which wakes open streams, with an in-memory layer for one server process.
 - `PgSyncWake.layer` (`rowcast/sql-pg`): `SyncWake` across server processes through Postgres `LISTEN`/`NOTIFY`. Tested against a real Postgres with two `PgClient`s as two servers: a wake reaches the other server, the notifying server's own subscriber gets it once, a key list above the 8000-byte payload limit arrives complete over several notifications, and after its `LISTEN` connection is terminated a server reconnects and wakes every stream. Like the concurrency test, skipped unless `SYNC_TEST_POSTGRES_URL` is set.
 - `AppSync.rpc`, and `WriteConfirmationMiddleware` for RPC on both sides, tested end to end in process: a write over RPC is confirmed on the same client's stream, and a write that changes nothing is reported as finished.
-- `SyncClient.Service`, with `watch` and `action` (client steps 1 to 3), tested against the server over an in-process RPC client: rows follow writes, an optimistic row shows at once and gives way to the server's row, a failed send removes it, a write that changes nothing removes it, watching an on-demand audience loads it, a refused audience fails the watch.
+- `SyncClient.Service`, with `watch` and `action` (client steps 1 to 3), tested against the server over an in-process RPC client: rows follow writes, an optimistic row shows at once and gives way to the server's row, a failed send removes it, a write that changes nothing removes it, watching an on-demand audience loads it, a refused audience fails the watch, an action's span is the parent of its send and the server handles the write in the same trace, and a client starts and writes without `crypto.randomUUID` (a page served over plain HTTP): its ids come from `getRandomValues`.
 - `SyncRowStore`, the client's row store port, with a memory layer and an IndexedDB layer: a client that starts again shows the stored rows, keeps its client id and asks for changes after its cursor. The IndexedDB layer is tested against `fake-indexeddb`, and in Chromium by the browser examples.
-- `SyncLeader.layerBrowser`: tabs share one stream through Web Locks, a `BroadcastChannel` and the shared store. Tested with two clients in one process, on Node's own Web Locks and `BroadcastChannel`, and in Chromium by the browser examples: one stream for two tabs, a watch and an action in the second tab, and takeover when the first tab closes.
+- `SyncLeader.layerBrowser`: tabs share one stream through Web Locks, a `BroadcastChannel` and the shared store. Tested with two clients in one process, on Node's own Web Locks and `BroadcastChannel`, and in Chromium by the browser examples: one stream for two tabs, a watch and an action in the second tab, and takeover when the first tab closes. In Node, with page events dispatched by the test: the tab that holds the stream gives it up on `pagehide` and the other tab takes over, it leads again after `pageshow`, and a `freeze` releases the leader lock before the event's microtasks end, that is before the page freezes.
 - The whole path over real HTTP: `examples/notes` has a test with two clients against one server.
-- `AppSync.endpoint(path)`, `AppSync.handleEndpoint`, `WriteConfirmationMiddleware.HttpApi` on both sides and `SyncClient.layerHttpApi`, tested over real HTTP with SSE: an action shows its optimistic row, then the server's row.
-- `syncClient.watchChanges`, `@rowcast/tanstack-db` (`syncedCollectionOptions`, `syncedAction`) and `@rowcast/effect-ui` (`SyncedQuery.Service`), each tested in Node against a client fed with hand-made frames: first load, later changes, an optimistic row, a refused audience.
+- `AppSync.endpoint(path)`, `AppSync.handleEndpoint`, `WriteConfirmationMiddleware.HttpApi` on both sides and `SyncClient.layerHttpApi`, tested over real HTTP with SSE: an action shows its optimistic row, then the server's row, and a row with a `DateTimeUtc` field arrives as a `DateTime`. The endpoint's keep-alive is 15 seconds unless given.
+- `syncClient.watchChanges`, `@rowcast/tanstack-db` (`syncedCollectionOptions`, `syncedAction`) and `@rowcast/effect-ui` (`SyncedQuery.Service`), each tested in Node against a client fed with hand-made frames: first load, later changes, an optimistic row, a refused audience, and an on-demand watch that ends after the query's `idleTimeToLive`.
+- `@rowcast/atom` (`syncedAtomFamily`, `syncedActionAtom`), tested the same way with an `AtomRegistry` and no React: also a failed send, two overlapping actions that both complete, a write that outlives its last reader, a client that outlives its last atom, a `ManagedRuntime` sharing the client through one memo map, and an on-demand watch that ends after the registry's idle time.
 - Two browser examples on the terminal example's server, `examples/notes-tanstack-db` (React, TanStack DB) and `examples/notes-effect-ui`. Each has a Playwright check (`test:browser`, Chromium only, not part of `pnpm test`) with two tabs: a note added in one tab shows in the other, a rename too, a reload shows the rows from IndexedDB with the network blocked, one tab holds the stream, and the other takes over when it closes.
 - Reconnects: a stream that ends is opened again after 1 second; while it keeps ending within 10 seconds and without a message, the delay doubles up to 30 seconds.
 - Compile errors, each with a test: an RPC group or an `HttpApi` that lacks the sync stream, or has a write without the write confirmation middleware, is refused by `layerRpc` and `layerHttpApi`.
@@ -396,8 +447,10 @@ Not built:
 
 - `refreshOn` (an eager audience changing while a stream is open) and `Audience.Public`.
 - A minimum interval between reads, and shared reads between streams.
+- Wakes through `Reactivity` (`effect/reactivity`): its `query` reruns once when invalidated mid-run, but runs each key's reads in their own fiber, so a stream's readers would read concurrently and out of order, its results queue is unbounded, and a failure ends only that query. The stream coalesces wakes itself instead, over `SyncWake`.
 - Access is checked when a stream opens, not again: a user who loses access keeps getting rows until the stream reconnects.
-- On the client: a hidden tab skipping reads until it is shown, a tab ignoring audiences only other tabs watch, giving up the stream on `freeze` or `pagehide`, pending writes kept across a reload, stored rows surviving a row schema change (change the database name when a row's schema changes), batching of restarts, and adapters for `Atom` and plain React.
+- On the client: a tab ignoring audiences only other tabs watch, pending writes kept across a reload, stored rows surviving a row schema change (change the database name when a row's schema changes), batching of restarts, and an adapter for plain React.
+- A hidden tab skipping store reads until it is shown, decided against: it saves one IndexedDB read per frame, and to stay correct the skipped frames must be merged per view and audience, dropped on `AudienceDropped`, and applied before the tab takes the stream (its cursor goes into the request).
 - A server reset that the cursor does not show: a cursor above the server's newest version gets a first load, but after a reset the server can pass that cursor again, and then the client keeps old rows. That needs an id of the server's data in the request.
 - A row's "saving" state in a TanStack DB collection, and a helper for write errors in Effect UI commands.
 

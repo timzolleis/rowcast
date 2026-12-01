@@ -1,6 +1,7 @@
 import { Query } from "@effect/ui"
 import { Effect, Schema } from "effect"
-import type { Context } from "effect"
+import type { Context, Duration } from "effect"
+import type { Reactivity } from "effect/reactivity"
 import { WatchRefused } from "rowcast"
 import type { AnyAudienceClass, AudienceClassValue, AudienceKeyFields, SyncClientService, SyncedView } from "rowcast"
 
@@ -13,6 +14,11 @@ const Service =
     definition: {
       readonly syncClient: Context.Key<ClientIdentifier, SyncClientService>
       readonly view: SyncedView<Name, Audience, Row>
+      readonly idleTimeToLive?: Duration.Input | undefined
+      readonly tags?: ReadonlyArray<Query.Tag> | undefined
+      readonly reactivityKeys?:
+        | ((queryArgs: Query.Service.ArgsSchema<Audience["keyFields"]>["Type"]) => Reactivity.KeysInput)
+        | undefined
     },
   ) => {
     const keyFields: Audience["keyFields"] = definition.view.audience.keyFields
@@ -21,6 +27,9 @@ const Service =
       args: keyFields,
       success: Schema.Array(definition.view.row),
       error: WatchRefused,
+      idleTimeToLive: definition.idleTimeToLive,
+      tags: definition.tags,
+      reactivityKeys: definition.reactivityKeys,
     })
 
     // SAFETY: the query's args schema is the struct of the audience's key fields, so its type is the key `make` takes.

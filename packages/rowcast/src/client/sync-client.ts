@@ -6,7 +6,6 @@ import {
   Fiber,
   HashMap,
   Layer,
-  Match,
   Option,
   Predicate,
   RcMap,
@@ -16,14 +15,15 @@ import {
   Stream,
   SubscriptionRef,
 } from "effect"
+import { SecureRandom } from "effect/crypto"
 import { HttpApiClient } from "effect/http-api"
 import type { HttpApi, HttpApiEndpoint, HttpApiGroup } from "effect/http-api"
 import { RpcClient } from "effect/rpc"
 import type { Rpc, RpcClientError, RpcGroup } from "effect/rpc"
 import type { AnyAudienceClass, AudienceClassValue } from "../audience.ts"
 import { CurrentClientWrite } from "../current-client-write.ts"
-import { RowsFrame } from "../sync-message.ts"
-import type { SyncMessage, SyncRequest } from "../sync-message.ts"
+import { RowsFrame, SyncMessage } from "../sync-message.ts"
+import type { SyncRequest } from "../sync-message.ts"
 import type { SyncedView } from "../synced-view.ts"
 import {
   emptyClientState,
@@ -38,8 +38,7 @@ import {
 import type { ClientState, ClientView, PendingWrite, RowsEdit } from "./client-state.ts"
 import { SyncLeader } from "./sync-leader.ts"
 import { SyncRowStore } from "./sync-row-store.ts"
-import { FrameStored, LeaderStarted, MessageRelayed, TabStateChanged } from "./tab-message.ts"
-import type { TabMessage } from "./tab-message.ts"
+import { FrameStored, LeaderStarted, MessageRelayed, TabMessage, TabStateChanged } from "./tab-message.ts"
 import { layerHttpApiClient, layerRpcClient } from "../write-confirmation-middleware.ts"
 import type { WriteConfirmationHttpApi, WriteConfirmationRpc } from "../write-confirmation-middleware.ts"
 
@@ -143,7 +142,7 @@ const openSyncClient = (input: {
     }
 
     const connectedKeysRef = yield* Ref.make<ReadonlyArray<string>>([])
-    const clientId = yield* syncRowStore.claimClientId(crypto.randomUUID())
+    const clientId = yield* syncRowStore.claimClientId(SecureRandom.uuidV4Unsafe())
 
     const storedViewAudiences = yield* syncRowStore.loadViewAudiences
 
@@ -164,8 +163,8 @@ const openSyncClient = (input: {
       Effect.gen(function* () {
         const nextState = stateAfterMessage({ state: yield* SubscriptionRef.get(stateRef), message, views })
 
-        yield* Match.value(message).pipe(
-          Match.tag("RowsFrame", (rowsFrame) =>
+        yield* SyncMessage.match(message, {
+          RowsFrame: (rowsFrame) =>
             syncRowStore.saveRowsChange({
               viewName: rowsFrame.viewName,
               audienceKey: rowsFrame.audienceKey,
@@ -177,32 +176,32 @@ const openSyncClient = (input: {
               changed: rowsFrame.changed,
               removedIds: rowsFrame.removedIds,
             }),
-          ),
-          Match.tag("AudienceDropped", (audienceDropped) => syncRowStore.deleteViewAudience(audienceDropped)),
-          Match.tag("AudienceRefused", (audienceRefused) =>
+          AudienceDropped: (audienceDropped) => syncRowStore.deleteViewAudience(audienceDropped),
+          AudienceRefused: (audienceRefused) =>
             Ref.update(connectedKeysRef, (connectedKeys) =>
               connectedKeys.filter((connectedKey) => connectedKey !== audienceRefused.audienceKey),
             ),
-          ),
-          Match.orElse(() => Effect.void),
-        )
+          WritesFinished: () => Effect.void,
+        })
 
         yield* SubscriptionRef.update(stateRef, (state) => stateAfterMessage({ state, message, views }))
 
         yield* syncLeader.post(
-          Match.value(message).pipe(
-            Match.tag("RowsFrame", (rowsFrame) =>
-              FrameStored.make({
-                viewName: rowsFrame.viewName,
-                audienceKey: rowsFrame.audienceKey,
-                cursor: rowsFrame.cursor,
-                resets: rowsFrame.resets,
-                changedIds: rowsFrame.changed.map(({ id }) => id),
-                removedIds: rowsFrame.removedIds,
-                confirmedWriteIds: rowsFrame.confirmedWriteIds,
-              }),
-            ),
-            Match.orElse((relayedMessage) => MessageRelayed.make({ message: relayedMessage })),
+          SyncMessage.matchOrElse(
+            message,
+            {
+              RowsFrame: (rowsFrame): TabMessage =>
+                FrameStored.make({
+                  viewName: rowsFrame.viewName,
+                  audienceKey: rowsFrame.audienceKey,
+                  cursor: rowsFrame.cursor,
+                  resets: rowsFrame.resets,
+                  changedIds: rowsFrame.changed.map(({ id }) => id),
+                  removedIds: rowsFrame.removedIds,
+                  confirmedWriteIds: rowsFrame.confirmedWriteIds,
+                }),
+            },
+            (relayedMessage): TabMessage => MessageRelayed.make({ message: relayedMessage }),
           ),
         )
       })
@@ -224,57 +223,55 @@ const openSyncClient = (input: {
     )
 
     const applyTabMessage = (tabMessage: TabMessage) =>
-      Match.value(tabMessage).pipe(
-        Match.tagsExhaustive({
-          FrameStored: (frameStored) =>
-            Effect.gen(function* () {
-              const storedRows = yield* syncRowStore.loadRows({
-                viewName: frameStored.viewName,
-                audienceKey: frameStored.audienceKey,
-                ids: frameStored.changedIds,
-              })
+      TabMessage.match(tabMessage, {
+        FrameStored: (frameStored) =>
+          Effect.gen(function* () {
+            const storedRows = yield* syncRowStore.loadRows({
+              viewName: frameStored.viewName,
+              audienceKey: frameStored.audienceKey,
+              ids: frameStored.changedIds,
+            })
 
-              const message = RowsFrame.make({
-                viewName: frameStored.viewName,
-                audienceKey: frameStored.audienceKey,
-                cursor: frameStored.cursor,
-                resets: frameStored.resets,
-                changed: storedRows,
-                removedIds: frameStored.removedIds,
-                confirmedWriteIds: frameStored.confirmedWriteIds,
-              })
+            const message = RowsFrame.make({
+              viewName: frameStored.viewName,
+              audienceKey: frameStored.audienceKey,
+              cursor: frameStored.cursor,
+              resets: frameStored.resets,
+              changed: storedRows,
+              removedIds: frameStored.removedIds,
+              confirmedWriteIds: frameStored.confirmedWriteIds,
+            })
 
-              yield* SubscriptionRef.update(stateRef, (state) => stateAfterMessage({ state, message, views }))
-            }),
-          MessageRelayed: ({ message }) =>
-            SubscriptionRef.update(stateRef, (state) => stateAfterMessage({ state, message, views })),
-          TabStateChanged: (tabStateChanged) =>
-            Effect.gen(function* () {
-              const stateBefore = yield* SubscriptionRef.get(stateRef)
-              const isKnownTab = stateBefore.otherTabStates.has(tabStateChanged.tabId)
-              const keysWatchedBefore = stateBefore.otherTabStates.get(tabStateChanged.tabId)?.watchedAudienceKeys ?? []
+            yield* SubscriptionRef.update(stateRef, (state) => stateAfterMessage({ state, message, views }))
+          }),
+        MessageRelayed: ({ message }) =>
+          SubscriptionRef.update(stateRef, (state) => stateAfterMessage({ state, message, views })),
+        TabStateChanged: (tabStateChanged) =>
+          Effect.gen(function* () {
+            const stateBefore = yield* SubscriptionRef.get(stateRef)
+            const isKnownTab = stateBefore.otherTabStates.has(tabStateChanged.tabId)
+            const keysWatchedBefore = stateBefore.otherTabStates.get(tabStateChanged.tabId)?.watchedAudienceKeys ?? []
 
-              const refusedKeysWatchedAgain = tabStateChanged.watchedAudienceKeys.filter(
-                (watchedKey) =>
-                  !keysWatchedBefore.includes(watchedKey) && stateBefore.refusedAudienceKeys.includes(watchedKey),
-              )
+            const refusedKeysWatchedAgain = tabStateChanged.watchedAudienceKeys.filter(
+              (watchedKey) =>
+                !keysWatchedBefore.includes(watchedKey) && stateBefore.refusedAudienceKeys.includes(watchedKey),
+            )
 
-              yield* SubscriptionRef.update(stateRef, (state) => ({
-                ...state,
-                refusedAudienceKeys: state.refusedAudienceKeys.filter(
-                  (refusedKey) => !refusedKeysWatchedAgain.includes(refusedKey),
-                ),
-                otherTabStates: new Map(state.otherTabStates).set(tabStateChanged.tabId, {
-                  watchedAudienceKeys: tabStateChanged.watchedAudienceKeys,
-                  unconfirmedWriteIds: tabStateChanged.unconfirmedWriteIds,
-                }),
-              }))
+            yield* SubscriptionRef.update(stateRef, (state) => ({
+              ...state,
+              refusedAudienceKeys: state.refusedAudienceKeys.filter(
+                (refusedKey) => !refusedKeysWatchedAgain.includes(refusedKey),
+              ),
+              otherTabStates: new Map(state.otherTabStates).set(tabStateChanged.tabId, {
+                watchedAudienceKeys: tabStateChanged.watchedAudienceKeys,
+                unconfirmedWriteIds: tabStateChanged.unconfirmedWriteIds,
+              }),
+            }))
 
-              if (!isKnownTab) yield* Effect.forkIn(forgetTabWhenClosed(tabStateChanged.tabId), clientScope)
-            }),
-          LeaderStarted: () => postOwnTabState,
-        }),
-      )
+            if (!isKnownTab) yield* Effect.forkIn(forgetTabWhenClosed(tabStateChanged.tabId), clientScope)
+          }),
+        LeaderStarted: () => postOwnTabState,
+      })
 
     yield* Effect.forkScoped(
       Stream.runForEach(syncLeader.tabMessages, (tabMessage) =>
@@ -337,14 +334,7 @@ const openSyncClient = (input: {
     )
 
     yield* Effect.forkScoped(
-      Effect.scoped(
-        Effect.gen(function* () {
-          yield* syncLeader.holdLeadership
-          yield* syncLeader.post(LeaderStarted.make({}))
-
-          return yield* superviseConnection
-        }),
-      ),
+      syncLeader.lead(Effect.andThen(syncLeader.post(LeaderStarted.make({})), superviseConnection)),
     )
 
     const setWatched = (audienceKey: string, isWatched: boolean) =>
@@ -455,81 +445,76 @@ const openSyncClient = (input: {
           ),
         )
       },
-      action:
-        <Name extends string, Audience extends AnyAudienceClass, Row, Input, Success, SendError, SendRequires>(
-          syncedView: SyncedView<Name, Audience, Row>,
-          definition: {
-            readonly optimistic: (
-              input: Input,
-              optimisticRows: OptimisticRows<Row, AudienceClassValue<Audience>>,
-            ) => void
-            readonly send: (input: Input) => Effect.Effect<Success, SendError, SendRequires>
-          },
-        ) =>
-        (input: Input) =>
-          Effect.gen(function* () {
-            const writeId = yield* Effect.sync(() => crypto.randomUUID())
-            const rowEdits: Array<RowsEdit<Row>> = []
+      action: <Name extends string, Audience extends AnyAudienceClass, Row, Input, Success, SendError, SendRequires>(
+        syncedView: SyncedView<Name, Audience, Row>,
+        definition: {
+          readonly optimistic: (input: Input, optimisticRows: OptimisticRows<Row, AudienceClassValue<Audience>>) => void
+          readonly send: (input: Input) => Effect.Effect<Success, SendError, SendRequires>
+        },
+      ) =>
+        Effect.fn("SyncClient.action", { attributes: { "rowcast.view": syncedView.name } })(function* (
+          actionInput: Input,
+        ) {
+          const writeId = yield* Effect.sync(() => SecureRandom.uuidV4Unsafe())
+          const rowEdits: Array<RowsEdit<Row>> = []
 
-            definition.optimistic(input, {
-              update: (id, updateRow) =>
-                rowEdits.push((audienceKey, rowPerId) => {
-                  const viewRow = rowPerId.get(id)
+          definition.optimistic(actionInput, {
+            update: (id, updateRow) =>
+              rowEdits.push((audienceKey, rowPerId) => {
+                const viewRow = rowPerId.get(id)
 
-                  return viewRow === undefined ? rowPerId : new Map(rowPerId).set(id, updateRow(viewRow))
-                }),
-              insert: (audience, viewRow) =>
-                rowEdits.push((audienceKey, rowPerId) =>
-                  audienceKey === audience.key ? new Map(rowPerId).set(syncedView.id(viewRow), viewRow) : rowPerId,
-                ),
-              remove: (id) =>
-                rowEdits.push((audienceKey, rowPerId) => {
-                  const remainingRowPerId = new Map(rowPerId)
-
-                  remainingRowPerId.delete(id)
-
-                  return remainingRowPerId
-                }),
-            })
-
-            const isViewRow = Schema.is(syncedView.row)
-
-            const editRows: RowsEdit<unknown> = (audienceKey, rowPerId) => {
-              const viewRowPerId: ReadonlyMap<string, Row> = new Map(
-                [...rowPerId.entries()].flatMap(([id, viewRow]) =>
-                  isViewRow(viewRow) ? [[id, viewRow] as const] : [],
-                ),
-              )
-
-              return rowEdits.reduce(
-                (editedRowPerId, editRowsOnce) => editRowsOnce(audienceKey, editedRowPerId),
-                viewRowPerId,
-              )
-            }
-
-            const pendingWrite: PendingWrite = {
-              writeId,
-              viewName: syncedView.name,
-              editRows,
-              touchedPairKeys: Option.none(),
-              confirmedPairKeys: [],
-            }
-
-            yield* SubscriptionRef.update(stateRef, (state) => ({
-              ...state,
-              pendingWrites: [...state.pendingWrites, pendingWrite],
-            }))
-
-            return yield* definition.send(input).pipe(
-              Effect.provideService(CurrentClientWrite, Option.some({ clientId, writeId })),
-              Effect.onError(() =>
-                SubscriptionRef.update(stateRef, (state) => ({
-                  ...state,
-                  pendingWrites: state.pendingWrites.filter((current) => current.writeId !== writeId),
-                })),
+                return viewRow === undefined ? rowPerId : new Map(rowPerId).set(id, updateRow(viewRow))
+              }),
+            insert: (audience, viewRow) =>
+              rowEdits.push((audienceKey, rowPerId) =>
+                audienceKey === audience.key ? new Map(rowPerId).set(syncedView.id(viewRow), viewRow) : rowPerId,
               ),
+            remove: (id) =>
+              rowEdits.push((audienceKey, rowPerId) => {
+                const remainingRowPerId = new Map(rowPerId)
+
+                remainingRowPerId.delete(id)
+
+                return remainingRowPerId
+              }),
+          })
+
+          const isViewRow = Schema.is(syncedView.row)
+
+          const editRows: RowsEdit<unknown> = (audienceKey, rowPerId) => {
+            const viewRowPerId: ReadonlyMap<string, Row> = new Map(
+              [...rowPerId.entries()].flatMap(([id, viewRow]) => (isViewRow(viewRow) ? [[id, viewRow] as const] : [])),
             )
-          }),
+
+            return rowEdits.reduce(
+              (editedRowPerId, editRowsOnce) => editRowsOnce(audienceKey, editedRowPerId),
+              viewRowPerId,
+            )
+          }
+
+          const pendingWrite: PendingWrite = {
+            writeId,
+            viewName: syncedView.name,
+            editRows,
+            touchedPairKeys: Option.none(),
+            confirmedPairKeys: [],
+          }
+
+          yield* SubscriptionRef.update(stateRef, (state) => ({
+            ...state,
+            pendingWrites: [...state.pendingWrites, pendingWrite],
+          }))
+
+          return yield* definition.send(actionInput).pipe(
+            Effect.provideService(CurrentClientWrite, Option.some({ clientId, writeId })),
+            Effect.onError(() =>
+              SubscriptionRef.update(stateRef, (state) => ({
+                ...state,
+                pendingWrites: state.pendingWrites.filter((current) => current.writeId !== writeId),
+              })),
+            ),
+          )
+        }),
     }
 
     return service
@@ -591,9 +576,7 @@ const Service =
     ): methods is Methods &
       Record<
         SyncName,
-        (request: {
-          readonly payload: SyncRequest
-        }) => Effect.Effect<Stream.Stream<SyncMessage, SyncEndpointMissing>, SyncEndpointMissing>
+        (request: { readonly payload: SyncRequest }) => Effect.Effect<Stream.Stream<SyncMessage, unknown>, unknown>
       > => Predicate.hasProperty(methods, definition.sync.name)
 
     const layer = <StreamError, StreamRequires>(

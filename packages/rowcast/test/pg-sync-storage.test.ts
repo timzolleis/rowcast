@@ -1,6 +1,6 @@
 import { PgliteClient } from "@effect/sql-pglite"
-import { expect, layer } from "@effect/vitest"
-import { Data, Duration, Effect, Layer, Option } from "effect"
+import { expect, it, layer } from "@effect/vitest"
+import { Array, Data, Duration, Effect, Layer, Option, String } from "effect"
 import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
 import { PgSyncStorage } from "../src/server/pg-sync-storage.ts"
@@ -21,8 +21,6 @@ const TestLayer = PgSyncStorage.layer.pipe(
 
 const reset = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
-
-  yield* PgSyncStorage.createTables
 
   yield* sql`truncate sync_pending_changes, sync_version_counters, sync_row_versions, sync_write_rows,
     sync_finished_writes`.pipe(Effect.orDie)
@@ -253,4 +251,97 @@ layer(TestLayer)("PgSyncStorage", (it) => {
       expect(yield* listNoteVersions({ cursor: 0, limit: 10 })).toEqual([{ rowId: "note_2", version: 2 }])
     }),
   )
+
+  it.effect("versions from 10 up are listed in number order", () =>
+    Effect.gen(function* () {
+      yield* reset
+
+      const noteIds = Array.makeBy(12, (noteIndex) => `note_${noteIndex + 1}`)
+
+      yield* Effect.forEach(noteIds, (noteId) => recordNoteChanges({ ids: [noteId], writeId: Option.none() }), {
+        discard: true,
+      })
+
+      const firstPage = yield* listNoteVersions({ cursor: 0, limit: 10 })
+
+      expect(firstPage.map(({ version }) => version)).toEqual(Array.range(1, 10))
+      expect(yield* listNoteVersions({ cursor: 10, limit: 10 })).toEqual([
+        { rowId: "note_11", version: 11 },
+        { rowId: "note_12", version: 12 },
+      ])
+    }),
+  )
+
+  it.effect("finished writes from 10 up end at the newest sequence", () =>
+    Effect.gen(function* () {
+      yield* reset
+
+      const syncStorage = yield* SyncStorage
+      const writeIds = Array.makeBy(12, (writeIndex) => `write_${writeIndex + 1}`)
+
+      yield* Effect.forEach(writeIds, (writeId) => syncStorage.recordFinishedWrite({ clientId, writeId }), {
+        discard: true,
+      })
+
+      const newlyFinished = yield* syncStorage.listFinishedWritesAfter({ clientId, sequence: 0 })
+
+      expect(newlyFinished.finishedWrites.map(({ writeId }) => writeId)).toEqual(writeIds)
+      expect(newlyFinished.sequence).toBe(yield* syncStorage.getFinishedWriteSequence(clientId))
+    }),
+  )
+
+  it.effect("the first migration creates the sync tables, and records itself", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient
+
+      const tables = yield* sql<{ readonly tableName: string }>`
+        select table_name as "tableName" from information_schema.tables
+        where table_schema = 'public' and table_name like 'sync%'
+        order by table_name`.pipe(Effect.orDie)
+
+      expect(tables.map(({ tableName }) => tableName)).toEqual([
+        "sync_finished_writes",
+        "sync_migrations",
+        "sync_pending_changes",
+        "sync_row_versions",
+        "sync_version_counters",
+        "sync_write_rows",
+      ])
+    }),
+  )
 })
+
+it.effect("with a prefix and a client that transforms names, storage keeps its own tables and columns", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    const syncStorage = yield* SyncStorage
+
+    yield* syncStorage.recordChanges({
+      changes: [{ ...notesForOrganizationOne, ids: ["note_1"] }],
+      clientWrite: Option.none(),
+    })
+
+    const tables = yield* sql<{ readonly table_name: string }>`
+      select table_name from information_schema.tables
+      where table_schema = 'public' and table_name like 'rowcast%'
+      order by table_name`.pipe(Effect.orDie)
+
+    expect(tables.map((table) => table.table_name)).toContain("rowcast_row_versions")
+    expect(tables.map((table) => table.table_name)).toContain("rowcast_migrations")
+
+    expect(
+      yield* syncStorage.listRowVersionsAfter({ ...notesForOrganizationOne, cursor: firstSyncVersion, limit: 10 }),
+    ).toEqual([{ rowId: "note_1", version: 1 }])
+  }).pipe(
+    Effect.provide(
+      PgSyncStorage.layerPrefixed({ prefix: "rowcast" }).pipe(
+        Layer.provideMerge(
+          Layer.mergeAll(
+            PgliteClient.layer({ transformQueryNames: String.camelToSnake, transformResultNames: String.camelToSnake }),
+            SyncWake.layerMemory,
+          ),
+        ),
+      ),
+    ),
+  ),
+)

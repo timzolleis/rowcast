@@ -1,5 +1,6 @@
-import { expect, layer } from "@effect/vitest"
-import { Effect, Layer, Option } from "effect"
+import { expect, it, layer } from "@effect/vitest"
+import { DateTime, Effect, Layer, Option, Schema } from "effect"
+import { Audience } from "../src/audience.ts"
 import {
   BatchAudience,
   BatchAudienceLayer,
@@ -84,4 +85,39 @@ layer(Layer.mergeAll(OrganizationAudienceLayer, BatchAudienceLayer))("Audience",
       expect(refusedKeys).toEqual(["Batch:batch_2"])
     }),
   )
+})
+
+class ShiftAudience extends Audience.Service<ShiftAudience>()("Shift", {
+  key: { storeNumber: Schema.Int, startsAt: Schema.DateTimeUtc },
+  syncMode: "on-demand",
+}) {}
+
+it("a key field of any encodable schema round-trips through the key text", () => {
+  const shiftAudience = ShiftAudience.make({
+    storeNumber: 7,
+    startsAt: DateTime.makeUnsafe("2026-12-01T08:00:00.000Z"),
+  })
+
+  expect(shiftAudience.key).toBe("Shift:7:2026-12-01T08%3A00%3A00.000Z")
+  expect(ShiftAudience.decodeKey(shiftAudience.key)).toEqual(Option.some(shiftAudience))
+  expect(ShiftAudience.decodeKey("Shift:seven:2026-12-01T08%3A00%3A00.000Z")).toEqual(Option.none())
+})
+
+it("a key field named key or audienceName is refused by the compiler and at definition", () => {
+  const defineAudienceWithKeyField = () =>
+    Audience.Service<{}>()("Clash", {
+      // @ts-expect-error a key field may not be named key
+      key: { key: Schema.String },
+      syncMode: "on-demand",
+    })
+
+  const defineAudienceWithAudienceNameField = () =>
+    Audience.Service<{}>()("Clash", {
+      // @ts-expect-error a key field may not be named audienceName
+      key: { audienceName: Schema.String },
+      syncMode: "on-demand",
+    })
+
+  expect(defineAudienceWithKeyField).toThrow("key field named key")
+  expect(defineAudienceWithAudienceNameField).toThrow("key field named audienceName")
 })

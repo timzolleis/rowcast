@@ -1,7 +1,7 @@
 import { NodeHttpServer } from "@effect/platform-node"
 import { PgliteClient } from "@effect/sql-pglite"
 import { expect, it } from "@effect/vitest"
-import { Context, Effect, Fiber, Layer, Ref, Schema, Stream } from "effect"
+import { Context, DateTime, Duration, Effect, Fiber, Layer, Option, Predicate, Ref, Schema, Stream } from "effect"
 import { HttpRouter } from "effect/http"
 import {
   HttpApi,
@@ -13,8 +13,10 @@ import {
 } from "effect/http-api"
 import { SyncClient } from "../src/client/sync-client.ts"
 import { SyncRowStore } from "../src/client/sync-row-store.ts"
+import { Rowcast } from "../src/rowcast.ts"
 import { PgSyncStorage } from "../src/server/pg-sync-storage.ts"
 import { SyncWake } from "../src/server/sync-wake.ts"
+import { SyncedView } from "../src/synced-view.ts"
 import { WriteConfirmationMiddleware } from "../src/write-confirmation-middleware.ts"
 import {
   AppStore,
@@ -96,7 +98,7 @@ const ServerLayer = HttpRouter.serve(HttpApiBuilder.layer(AppApi).pipe(Layer.pro
   ),
   Layer.provide(PgSyncStorage.layer),
   Layer.provide(Layer.mergeAll(SyncWake.layerMemory, AppStore.layer)),
-  Layer.provide(Layer.effectDiscard(PgSyncStorage.createTables).pipe(Layer.provideMerge(PgliteClient.layer()))),
+  Layer.provide(PgliteClient.layer()),
 )
 
 const TestLayer = Layer.mergeAll(
@@ -166,3 +168,92 @@ it("an API without the sync endpoint is refused by the compiler", () => {
   // @ts-expect-error no group has AppSync.endpoint
   expect(AppSyncClient.layerHttpApi(ApiWithoutSync)).toBeDefined()
 })
+
+it("the sync endpoint sends a keep-alive every 15 seconds, or as often as given", () => {
+  const keepAliveFromEndpoint = (syncEndpoint: { readonly success: ReadonlySet<Schema.Top> }) =>
+    [...syncEndpoint.success].flatMap((successSchema) =>
+      Predicate.hasProperty(successSchema, "keepAlive") ? [successSchema.keepAlive] : [],
+    )
+
+  expect(keepAliveFromEndpoint(AppSync.endpoint("/sync"))).toEqual([Duration.seconds(15)])
+  expect(keepAliveFromEndpoint(AppSync.endpoint("/sync", { keepAlive: "5 seconds" }))).toEqual([Duration.seconds(5)])
+})
+
+const Meeting = Schema.Struct({ meetingId: Schema.String, startsAt: Schema.DateTimeUtc })
+
+const Meetings = SyncedView.make("Meetings", {
+  audience: OrganizationAudience,
+  row: Meeting,
+  id: (meeting) => meeting.meetingId,
+})
+
+const MeetingSync = Rowcast.make("MeetingSync").add(Meetings)
+
+const meetingStart = DateTime.makeUnsafe("2026-12-01T08:30:00.000Z")
+
+const MeetingsLayer = Meetings.toLayer(
+  Effect.succeed({
+    list: () => Effect.succeed([{ meetingId: "meeting_1", startsAt: meetingStart }]),
+    changes: [],
+  }),
+)
+
+const MeetingApi = HttpApi.make("meetings").add(
+  HttpApiGroup.make("meetings")
+    .add(MeetingSync.endpoint("/meeting-sync"))
+    .middleware(SessionHttpApi)
+    .middleware(WriteConfirmationMiddleware.HttpApi),
+)
+
+class MeetingSyncClient extends SyncClient.Service<MeetingSyncClient>()("test/MeetingSyncClient", {
+  sync: MeetingSync,
+}) {}
+
+const MeetingServerLayer = HttpRouter.serve(
+  HttpApiBuilder.layer(MeetingApi).pipe(
+    Layer.provide(
+      HttpApiBuilder.group(MeetingApi, "meetings", (handlers) =>
+        Effect.succeed(handlers.handle("MeetingSync", MeetingSync.handleEndpoint)),
+      ),
+    ),
+  ),
+).pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      SessionHttpApiLayer,
+      WriteConfirmationMiddleware.layerHttpApi,
+      MeetingsLayer,
+      OrganizationAudienceLayer,
+    ),
+  ),
+  Layer.provide(PgSyncStorage.layer),
+  Layer.provide(SyncWake.layerMemory),
+  Layer.provide(PgliteClient.layer()),
+)
+
+it.live(
+  "over HTTP with SSE, a row with a DateTimeUtc field arrives as a DateTime",
+  () =>
+    Effect.gen(function* () {
+      const syncClient = yield* MeetingSyncClient
+
+      const meetings = yield* Stream.runHead(
+        Stream.filter(
+          syncClient.watch(Meetings, OrganizationAudience.make({ organizationId: "org_1" })),
+          (meetingRows) => meetingRows.length > 0,
+        ),
+      )
+
+      expect(meetings).toEqual(Option.some([{ meetingId: "meeting_1", startsAt: meetingStart }]))
+    }).pipe(
+      Effect.provide(
+        MeetingSyncClient.layerHttpApi(MeetingApi).pipe(
+          Layer.provide(SyncRowStore.layerMemory),
+          Layer.provide(MeetingServerLayer),
+          Layer.provide(NodeHttpServer.layerTest),
+        ),
+      ),
+      Effect.scoped,
+    ),
+  20_000,
+)

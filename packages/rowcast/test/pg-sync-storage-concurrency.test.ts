@@ -6,6 +6,7 @@ import { Client } from "pg"
 import { describe } from "vitest"
 import { PgSyncStorage } from "../src/server/pg-sync-storage.ts"
 import { SyncStorage } from "../src/server/sync-storage.ts"
+import type { SyncStorageError } from "../src/server/sync-storage.ts"
 import { SyncWake } from "../src/server/sync-wake.ts"
 import { SyncVersion } from "../src/sync-version.ts"
 
@@ -48,7 +49,6 @@ const noteIdAt = (noteIndex: number) => `note_${String(noteIndex).padStart(3, "0
 const createNotes = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
 
-  yield* PgSyncStorage.createTables
   yield* sql`create table notes (id text primary key, revision int not null)`
 
   yield* sql`insert into notes ${sql.insert(
@@ -91,7 +91,7 @@ const followNoteVersions = (writersFinished: Ref.Ref<boolean>) =>
 
     const readAfterCursor = (
       cursor: SyncVersion,
-    ): Effect.Effect<Map<string, number>, never, SqlClient.SqlClient | SyncStorage> =>
+    ): Effect.Effect<Map<string, number>, SyncStorageError, SqlClient.SqlClient | SyncStorage> =>
       Effect.gen(function* () {
         const finishedBeforeRead = yield* Ref.get(writersFinished)
         const rowVersions = yield* syncStorage.listRowVersionsAfter({ ...notesForOrganizationOne, cursor, limit: 25 })

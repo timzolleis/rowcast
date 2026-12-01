@@ -3,7 +3,7 @@ import { Headers, HttpClientRequest, HttpServerRequest } from "effect/http"
 import { HttpApiMiddleware } from "effect/http-api"
 import { RpcMiddleware } from "effect/rpc"
 import { CurrentClientWrite } from "./current-client-write.ts"
-import { SyncStorage } from "./server/sync-storage.ts"
+import { SyncStorage, SyncStorageError } from "./server/sync-storage.ts"
 import type { ClientWrite } from "./server/sync-storage.ts"
 
 const clientIdHeader = "x-rowcast-client-id"
@@ -15,6 +15,7 @@ const clientWriteInHeaders = (headers: Headers.Headers): Option.Option<ClientWri
 export class WriteConfirmationRpc extends RpcMiddleware.Service<WriteConfirmationRpc>()(
   "rowcast/WriteConfirmationRpc",
   {
+    error: SyncStorageError,
     requiredForClient: true,
   },
 ) {}
@@ -22,6 +23,7 @@ export class WriteConfirmationRpc extends RpcMiddleware.Service<WriteConfirmatio
 export class WriteConfirmationHttpApi extends HttpApiMiddleware.Service<WriteConfirmationHttpApi>()(
   "rowcast/WriteConfirmationHttpApi",
   {
+    error: SyncStorageError,
     requiredForClient: true,
   },
 ) {}

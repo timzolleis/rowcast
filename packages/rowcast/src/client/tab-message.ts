@@ -22,6 +22,8 @@ export const TabStateChanged = Schema.TaggedStruct("TabStateChanged", {
 
 export const LeaderStarted = Schema.TaggedStruct("LeaderStarted", {})
 
-export const TabMessage = Schema.Union([FrameStored, MessageRelayed, TabStateChanged, LeaderStarted])
+export const TabMessage = Schema.Union([FrameStored, MessageRelayed, TabStateChanged, LeaderStarted]).pipe(
+  Schema.toTaggedUnion("_tag"),
+)
 
 export type TabMessage = typeof TabMessage.Type

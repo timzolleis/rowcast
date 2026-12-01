@@ -1,9 +1,11 @@
-import { Array, DateTime, Effect, Layer, Option, Order } from "effect"
-import { SqlClient } from "effect/sql"
-import { SyncStorage } from "./sync-storage.ts"
+import { Array, DateTime, Effect, Layer, Option, Order, Schema } from "effect"
+import { Migrator, SqlClient, SqlSchema } from "effect/sql"
+import { SyncStorage, SyncStorageError } from "./sync-storage.ts"
 import { clientWakeKey, SyncWake, viewAudienceWakeKey } from "./sync-wake.ts"
 import type { ViewChange } from "./sync-storage.ts"
 import { SyncVersion } from "../sync-version.ts"
+
+export type PgSyncStorageOptions = { readonly prefix?: string | undefined }
 
 type ViewAudienceKey = { readonly viewName: string; readonly audienceKey: string }
 
@@ -24,80 +26,159 @@ type PendingChangeRecord = {
   readonly write_id: string | null
 }
 
-const createTables = Effect.gen(function* () {
-  const sql = yield* SqlClient.SqlClient
+const defaultPrefix = "sync"
 
-  yield* sql`create table if not exists sync_pending_changes (
-    id bigserial primary key,
-    view_name text not null,
-    audience_key text not null,
-    row_id text not null,
-    client_id text,
-    write_id text
-  )`
+const SyncVersionFromText = Schema.NumberFromString.pipe(Schema.decodeTo(SyncVersion))
 
-  yield* sql`create index if not exists sync_pending_changes_view_audience
-    on sync_pending_changes (view_name, audience_key)`
+const ViewAudienceKeyRecord = Schema.Struct({ viewName: Schema.String, audienceKey: Schema.String })
 
-  yield* sql`create table if not exists sync_version_counters (
-    view_name text not null,
-    audience_key text not null,
-    latest_version bigint not null,
-    purged_version bigint not null default 0,
-    primary key (view_name, audience_key)
-  )`
+const tableNames = (options?: PgSyncStorageOptions) => {
+  const prefix = options?.prefix ?? defaultPrefix
 
-  yield* sql`create table if not exists sync_row_versions (
-    view_name text not null,
-    audience_key text not null,
-    row_id text not null,
-    version bigint not null,
-    changed_at timestamptz not null,
-    primary key (view_name, audience_key, row_id),
-    unique (view_name, audience_key, version)
-  )`
+  return {
+    migrations: `${prefix}_migrations`,
+    pendingChanges: `${prefix}_pending_changes`,
+    pendingChangesIndex: `${prefix}_pending_changes_view_audience`,
+    versionCounters: `${prefix}_version_counters`,
+    rowVersions: `${prefix}_row_versions`,
+    writeRows: `${prefix}_write_rows`,
+    finishedWrites: `${prefix}_finished_writes`,
+  }
+}
 
-  yield* sql`create table if not exists sync_write_rows (
-    client_id text not null,
-    write_id text not null,
-    view_name text not null,
-    audience_key text not null,
-    row_id text not null,
-    recorded_at timestamptz not null,
-    primary key (client_id, write_id, view_name, audience_key, row_id)
-  )`
+const migrations = (options?: PgSyncStorageOptions) => {
+  const tables = tableNames(options)
 
-  yield* sql`create table if not exists sync_finished_writes (
-    sequence bigserial not null,
-    client_id text not null,
-    write_id text not null,
-    finished_at timestamptz not null,
-    primary key (client_id, write_id)
-  )`
-}).pipe(Effect.orDie)
+  return Migrator.fromRecord({
+    "0001_create_tables": Effect.gen(function* () {
+      const sql = (yield* SqlClient.SqlClient).withoutTransforms()
+
+      yield* sql`create table if not exists ${sql(tables.pendingChanges)} (
+        id bigserial primary key,
+        view_name text not null,
+        audience_key text not null,
+        row_id text not null,
+        client_id text,
+        write_id text
+      )`
+
+      yield* sql`create index if not exists ${sql(tables.pendingChangesIndex)}
+        on ${sql(tables.pendingChanges)} (view_name, audience_key)`
+
+      yield* sql`create table if not exists ${sql(tables.versionCounters)} (
+        view_name text not null,
+        audience_key text not null,
+        latest_version bigint not null,
+        purged_version bigint not null default 0,
+        primary key (view_name, audience_key)
+      )`
+
+      yield* sql`create table if not exists ${sql(tables.rowVersions)} (
+        view_name text not null,
+        audience_key text not null,
+        row_id text not null,
+        version bigint not null,
+        changed_at timestamptz not null,
+        primary key (view_name, audience_key, row_id),
+        unique (view_name, audience_key, version)
+      )`
+
+      yield* sql`create table if not exists ${sql(tables.writeRows)} (
+        client_id text not null,
+        write_id text not null,
+        view_name text not null,
+        audience_key text not null,
+        row_id text not null,
+        recorded_at timestamptz not null,
+        primary key (client_id, write_id, view_name, audience_key, row_id)
+      )`
+
+      yield* sql`create table if not exists ${sql(tables.finishedWrites)} (
+        sequence bigserial not null,
+        client_id text not null,
+        write_id text not null,
+        finished_at timestamptz not null,
+        primary key (client_id, write_id)
+      )`
+    }),
+  })
+}
+
+const runMigrations = (options?: PgSyncStorageOptions) =>
+  Migrator.make({})({ loader: migrations(options), table: tableNames(options).migrations }).pipe(
+    Effect.asVoid,
+    Effect.orDie,
+  )
 
 const viewAudienceKeyOrder = Order.combine(
   Order.mapInput(Order.String, (viewAudienceKey: ViewAudienceKey) => viewAudienceKey.viewName),
   Order.mapInput(Order.String, (viewAudienceKey: ViewAudienceKey) => viewAudienceKey.audienceKey),
 )
 
-const layer = Layer.effect(
-  SyncStorage,
+const makeStorage = (options?: PgSyncStorageOptions) =>
   Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient
+    const sql = (yield* SqlClient.SqlClient).withoutTransforms()
     const syncWake = yield* SyncWake
+    const tables = tableNames(options)
+    const pendingChangesTable = sql(tables.pendingChanges)
+    const versionCountersTable = sql(tables.versionCounters)
+    const rowVersionsTable = sql(tables.rowVersions)
+    const writeRowsTable = sql(tables.writeRows)
+    const finishedWritesTable = sql(tables.finishedWrites)
 
-    const raiseLatestVersion = (input: ViewAudienceKey & { readonly rowCount: number }) =>
-      Effect.gen(function* () {
-        const [counter] = yield* sql<{ readonly latestVersion: string }>`
-          insert into sync_version_counters (view_name, audience_key, latest_version)
-          values (${input.viewName}, ${input.audienceKey}, ${input.rowCount})
-          on conflict (view_name, audience_key)
-          do update set latest_version = sync_version_counters.latest_version + ${input.rowCount}
-          returning latest_version::text as "latestVersion"`
+    const raiseLatestVersion = SqlSchema.findOne({
+      Request: Schema.Struct({ ...ViewAudienceKeyRecord.fields, rowCount: Schema.Number }),
+      Result: Schema.Struct({ latestVersion: SyncVersionFromText }),
+      execute: (input) => sql`
+        insert into ${versionCountersTable} (view_name, audience_key, latest_version)
+        values (${input.viewName}, ${input.audienceKey}, ${input.rowCount})
+        on conflict (view_name, audience_key)
+        do update set latest_version = ${versionCountersTable}.latest_version + ${input.rowCount}
+        returning latest_version::text as "latestVersion"`,
+    })
 
-        return Number(counter?.latestVersion ?? 0)
-      })
+    const findVersionCounter = SqlSchema.findOneOption({
+      Request: ViewAudienceKeyRecord,
+      Result: Schema.Struct({ latestVersion: SyncVersionFromText, purgedVersion: SyncVersionFromText }),
+      execute: (viewAudienceKey) => sql`
+        select latest_version::text as "latestVersion", purged_version::text as "purgedVersion"
+        from ${versionCountersTable}
+        where view_name = ${viewAudienceKey.viewName} and audience_key = ${viewAudienceKey.audienceKey}`,
+    })
+
+    const findRowVersionsAfter = SqlSchema.findAll({
+      Request: Schema.Struct({ ...ViewAudienceKeyRecord.fields, cursor: SyncVersion, limit: Schema.Number }),
+      Result: Schema.Struct({ rowId: Schema.String, version: SyncVersionFromText }),
+      execute: (input) => sql`
+        select row_id as "rowId", version::text as "version" from ${rowVersionsTable}
+        where view_name = ${input.viewName}
+          and audience_key = ${input.audienceKey}
+          and version > ${input.cursor}
+        order by ${rowVersionsTable}.version asc
+        limit ${input.limit}`,
+    })
+
+    const findFinishedWritesAfter = SqlSchema.findAll({
+      Request: Schema.Struct({ clientId: Schema.String, sequence: Schema.Number }),
+      Result: Schema.Struct({ writeId: Schema.String, sequence: Schema.NumberFromString }),
+      execute: (input) => sql`
+        select write_id as "writeId", sequence::text as "sequence" from ${finishedWritesTable}
+        where client_id = ${input.clientId} and sequence > ${input.sequence}
+        order by ${finishedWritesTable}.sequence`,
+    })
+
+    const findNewestFinishedWriteSequence = SqlSchema.findOne({
+      Request: Schema.String,
+      Result: Schema.Struct({ sequence: Schema.NumberFromString }),
+      execute: (clientId) => sql`
+        select coalesce(max(sequence), 0)::text as "sequence" from ${finishedWritesTable}
+        where client_id = ${clientId}`,
+    })
+
+    const viewAudienceKeyFromViewAudience = (viewAudience: {
+      readonly view: { readonly name: string }
+      readonly audience: { readonly key: string }
+    }): ViewAudienceKey => ({ viewName: viewAudience.view.name, audienceKey: viewAudience.audience.key })
 
     const numberChanges = (viewAudienceKey: ViewAudienceKey) =>
       sql
@@ -110,7 +191,7 @@ const layer = Layer.effect(
               readonly clientId: string | null
               readonly writeId: string | null
             }>`
-              delete from sync_pending_changes
+              delete from ${pendingChangesTable}
               where view_name = ${viewAudienceKey.viewName} and audience_key = ${viewAudienceKey.audienceKey}
               returning row_id as "rowId", client_id as "clientId", write_id as "writeId"`
 
@@ -118,11 +199,11 @@ const layer = Layer.effect(
 
             if (!Array.isReadonlyArrayNonEmpty(rowIds)) return false
 
-            const latestVersion = yield* raiseLatestVersion({ ...viewAudienceKey, rowCount: rowIds.length })
+            const { latestVersion } = yield* raiseLatestVersion({ ...viewAudienceKey, rowCount: rowIds.length })
             const changedAt = DateTime.toDateUtc(yield* DateTime.now)
 
             yield* sql`
-              insert into sync_row_versions ${sql.insert(
+              insert into ${rowVersionsTable} ${sql.insert(
                 Array.map(rowIds, (rowId, rowIndex) => ({
                   view_name: viewAudienceKey.viewName,
                   audience_key: viewAudienceKey.audienceKey,
@@ -151,17 +232,24 @@ const layer = Layer.effect(
 
             if (!Array.isReadonlyArrayNonEmpty(writeRows)) return true
 
-            yield* sql`insert into sync_write_rows ${sql.insert(writeRows)} on conflict do nothing`
+            yield* sql`insert into ${writeRowsTable} ${sql.insert(writeRows)} on conflict do nothing`
 
             return true
           }),
         )
         .pipe(
-          Effect.orDie,
+          SyncStorageError.refail,
           Effect.flatMap((numberedRows) =>
             numberedRows ? syncWake.notify([viewAudienceWakeKey(viewAudienceKey)]) : Effect.void,
           ),
         )
+
+    const numberChangesAfterCommit = (viewAudienceKey: ViewAudienceKey) =>
+      numberChanges(viewAudienceKey).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("rowcast: numbering changes after commit failed, SyncMaintenance numbers them", error),
+        ),
+      )
 
     const pendingChangeRecords = (input: {
       readonly change: ViewChange
@@ -183,17 +271,17 @@ const layer = Layer.effect(
         if (!Array.isReadonlyArrayNonEmpty(writeIds)) return []
 
         const finishedWrites = yield* sql<{ readonly writeId: string }>`
-          select write_id as "writeId" from sync_finished_writes
+          select write_id as "writeId" from ${finishedWritesTable}
           where client_id = ${clientId} and write_id in ${sql.in(writeIds)}
           order by sequence`
 
         const changedViewAudiences = yield* sql<ViewAudienceKey & { readonly writeId: string }>`
           select write_id as "writeId", view_name as "viewName", audience_key as "audienceKey"
-          from sync_write_rows
+          from ${writeRowsTable}
           where client_id = ${clientId} and write_id in ${sql.in(writeIds)}
           union
           select write_id as "writeId", view_name as "viewName", audience_key as "audienceKey"
-          from sync_pending_changes
+          from ${pendingChangesTable}
           where client_id = ${clientId} and write_id in ${sql.in(writeIds)}
           order by "viewName", "audienceKey"`
 
@@ -203,7 +291,7 @@ const layer = Layer.effect(
             .filter((changedViewAudience) => changedViewAudience.writeId === writeId)
             .map(({ viewName, audienceKey }) => ({ viewName, audienceKey })),
         }))
-      }).pipe(Effect.orDie)
+      }).pipe(SyncStorageError.refail)
 
     return SyncStorage.of({
       recordChanges: Effect.fn("PgSyncStorage.recordChanges")(function* ({ changes, clientWrite }) {
@@ -216,7 +304,7 @@ const layer = Layer.effect(
 
         if (!Array.isReadonlyArrayNonEmpty(records)) return
 
-        yield* sql`insert into sync_pending_changes ${sql.insert(records)}`.pipe(Effect.orDie)
+        yield* sql`insert into ${pendingChangesTable} ${sql.insert(records)}`.pipe(SyncStorageError.refail)
 
         const viewAudienceKeys = Array.sort(
           Array.dedupeWith(
@@ -226,50 +314,48 @@ const layer = Layer.effect(
           viewAudienceKeyOrder,
         )
 
-        yield* sql.afterCommit(Effect.forEach(viewAudienceKeys, numberChanges, { discard: true }))
+        yield* sql.afterCommit(Effect.forEach(viewAudienceKeys, numberChangesAfterCommit, { discard: true }))
       }),
       numberLeftoverChanges: Effect.gen(function* () {
         const viewAudienceKeys = yield* sql<ViewAudienceKey>`
-          select distinct view_name as "viewName", audience_key as "audienceKey" from sync_pending_changes`.pipe(
-          Effect.orDie,
+          select distinct view_name as "viewName", audience_key as "audienceKey" from ${pendingChangesTable}`.pipe(
+          SyncStorageError.refail,
         )
 
         yield* Effect.forEach(viewAudienceKeys, numberChanges, { discard: true })
       }),
       listRowVersionsAfter: Effect.fn("PgSyncStorage.listRowVersionsAfter")(function* (input) {
-        const rowVersions = yield* sql<{ readonly rowId: string; readonly version: string }>`
-          select row_id as "rowId", version::text as "version" from sync_row_versions
-          where view_name = ${input.view.name}
-            and audience_key = ${input.audience.key}
-            and version > ${input.cursor}
-          order by version asc
-          limit ${input.limit}`.pipe(Effect.orDie)
-
-        return rowVersions.map(({ rowId, version }) => ({ rowId, version: SyncVersion.make(Number(version)) }))
+        return yield* findRowVersionsAfter({
+          ...viewAudienceKeyFromViewAudience(input),
+          cursor: input.cursor,
+          limit: input.limit,
+        }).pipe(SyncStorageError.refail)
       }),
       getLatestVersion: Effect.fn("PgSyncStorage.getLatestVersion")(function* (viewAudience) {
-        const [counter] = yield* sql<{ readonly latestVersion: string }>`
-          select latest_version::text as "latestVersion" from sync_version_counters
-          where view_name = ${viewAudience.view.name} and audience_key = ${viewAudience.audience.key}`.pipe(
-          Effect.orDie,
+        const versionCounter = yield* findVersionCounter(viewAudienceKeyFromViewAudience(viewAudience)).pipe(
+          SyncStorageError.refail,
         )
 
-        return SyncVersion.make(Number(counter?.latestVersion ?? 0))
+        return Option.match(versionCounter, {
+          onNone: () => SyncVersion.make(0),
+          onSome: ({ latestVersion }) => latestVersion,
+        })
       }),
       getPurgedVersion: Effect.fn("PgSyncStorage.getPurgedVersion")(function* (viewAudience) {
-        const [counter] = yield* sql<{ readonly purgedVersion: string }>`
-          select purged_version::text as "purgedVersion" from sync_version_counters
-          where view_name = ${viewAudience.view.name} and audience_key = ${viewAudience.audience.key}`.pipe(
-          Effect.orDie,
+        const versionCounter = yield* findVersionCounter(viewAudienceKeyFromViewAudience(viewAudience)).pipe(
+          SyncStorageError.refail,
         )
 
-        return SyncVersion.make(Number(counter?.purgedVersion ?? 0))
+        return Option.match(versionCounter, {
+          onNone: () => SyncVersion.make(0),
+          onSome: ({ purgedVersion }) => purgedVersion,
+        })
       }),
       listConfirmedWriteIds: Effect.fn("PgSyncStorage.listConfirmedWriteIds")(function* (input) {
         const confirmedWrites = yield* sql<{ readonly writeId: string }>`
           select write_rows.write_id as "writeId"
-          from sync_write_rows write_rows
-          join sync_row_versions row_versions
+          from ${writeRowsTable} write_rows
+          join ${rowVersionsTable} row_versions
             on row_versions.view_name = write_rows.view_name
             and row_versions.audience_key = write_rows.audience_key
             and row_versions.row_id = write_rows.row_id
@@ -278,7 +364,7 @@ const layer = Layer.effect(
             and write_rows.client_id = ${input.clientId}
           group by write_rows.write_id
           having max(row_versions.version) > ${input.cursor} and max(row_versions.version) <= ${input.frameCursor}
-          order by write_rows.write_id`.pipe(Effect.orDie)
+          order by write_rows.write_id`.pipe(SyncStorageError.refail)
 
         return confirmedWrites.map(({ writeId }) => writeId)
       }),
@@ -290,35 +376,30 @@ const layer = Layer.effect(
             Effect.andThen(
               sql`select pg_advisory_xact_lock(hashtext(${clientWrite.clientId}))`,
               sql`
-                insert into sync_finished_writes (client_id, write_id, finished_at)
+                insert into ${finishedWritesTable} (client_id, write_id, finished_at)
                 values (${clientWrite.clientId}, ${clientWrite.writeId}, ${finishedAt})
                 on conflict do nothing`,
             ),
           )
-          .pipe(Effect.orDie)
+          .pipe(SyncStorageError.refail)
 
         yield* sql.afterCommit(syncWake.notify([clientWakeKey(clientWrite.clientId)]))
       }),
       listFinishedWrites: Effect.fn("PgSyncStorage.listFinishedWrites")(finishedWritesWithIds),
       getFinishedWriteSequence: Effect.fn("PgSyncStorage.getFinishedWriteSequence")(function* (clientId) {
-        const [newest] = yield* sql<{ readonly sequence: string }>`
-          select coalesce(max(sequence), 0)::text as "sequence" from sync_finished_writes
-          where client_id = ${clientId}`.pipe(Effect.orDie)
+        const newest = yield* findNewestFinishedWriteSequence(clientId).pipe(SyncStorageError.refail)
 
-        return Number(newest?.sequence ?? 0)
+        return newest.sequence
       }),
       listFinishedWritesAfter: Effect.fn("PgSyncStorage.listFinishedWritesAfter")(function* ({ clientId, sequence }) {
-        const newlyFinished = yield* sql<{ readonly writeId: string; readonly sequence: string }>`
-          select write_id as "writeId", sequence::text as "sequence" from sync_finished_writes
-          where client_id = ${clientId} and sequence > ${sequence}
-          order by sequence`.pipe(Effect.orDie)
+        const newlyFinished = yield* findFinishedWritesAfter({ clientId, sequence }).pipe(SyncStorageError.refail)
 
         return {
           finishedWrites: yield* finishedWritesWithIds({
             clientId,
             writeIds: newlyFinished.map(({ writeId }) => writeId),
           }),
-          sequence: Number(newlyFinished.at(-1)?.sequence ?? sequence),
+          sequence: newlyFinished.at(-1)?.sequence ?? sequence,
         }
       }),
       deleteRecordsOlderThan: Effect.fn("PgSyncStorage.deleteRecordsOlderThan")(function* (retention) {
@@ -326,23 +407,36 @@ const layer = Layer.effect(
 
         yield* sql`
           with deleted_versions as (
-            delete from sync_row_versions where changed_at < ${oldestKept}
+            delete from ${rowVersionsTable} where changed_at < ${oldestKept}
             returning view_name, audience_key, version
           ), newest_deleted as (
             select view_name, audience_key, max(version) as version from deleted_versions
             group by view_name, audience_key
           )
-          update sync_version_counters counters
+          update ${versionCountersTable} counters
           set purged_version = greatest(counters.purged_version, newest_deleted.version)
           from newest_deleted
           where counters.view_name = newest_deleted.view_name
-            and counters.audience_key = newest_deleted.audience_key`.pipe(Effect.orDie)
+            and counters.audience_key = newest_deleted.audience_key`.pipe(SyncStorageError.refail)
 
-        yield* sql`delete from sync_write_rows where recorded_at < ${oldestKept}`.pipe(Effect.orDie)
-        yield* sql`delete from sync_finished_writes where finished_at < ${oldestKept}`.pipe(Effect.orDie)
+        yield* sql`delete from ${writeRowsTable} where recorded_at < ${oldestKept}`.pipe(SyncStorageError.refail)
+        yield* sql`delete from ${finishedWritesTable} where finished_at < ${oldestKept}`.pipe(SyncStorageError.refail)
       }),
     })
-  }),
-)
+  })
 
-export const PgSyncStorage = { layer, createTables }
+const layerMigrations = (options?: PgSyncStorageOptions): Layer.Layer<never, never, SqlClient.SqlClient> =>
+  Layer.effectDiscard(runMigrations(options))
+
+const layerStorage = (
+  options?: PgSyncStorageOptions,
+): Layer.Layer<SyncStorage, never, SqlClient.SqlClient | SyncWake> => Layer.effect(SyncStorage, makeStorage(options))
+
+const layerPrefixed = (
+  options: PgSyncStorageOptions,
+): Layer.Layer<SyncStorage, never, SqlClient.SqlClient | SyncWake> =>
+  layerStorage(options).pipe(Layer.provide(layerMigrations(options)))
+
+const layer = layerPrefixed({})
+
+export const PgSyncStorage = { layer, layerPrefixed, layerMigrations, layerStorage, migrations }

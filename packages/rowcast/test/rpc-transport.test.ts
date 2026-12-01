@@ -1,10 +1,11 @@
 import { PgliteClient } from "@effect/sql-pglite"
-import { expect, layer } from "@effect/vitest"
+import { expect, it, layer } from "@effect/vitest"
 import { Effect, Layer, Option, Queue, Ref, Schema, Stream } from "effect"
 import { Rpc, RpcGroup, RpcMiddleware, RpcTest } from "effect/rpc"
 import { SqlClient } from "effect/sql"
 import { CurrentClientWrite } from "../src/current-client-write.ts"
 import { PgSyncStorage } from "../src/server/pg-sync-storage.ts"
+import type { SyncStorage } from "../src/server/sync-storage.ts"
 import { SyncWake } from "../src/server/sync-wake.ts"
 import type { SyncMessage, SyncRequest } from "../src/sync-message.ts"
 import { WriteConfirmationMiddleware } from "../src/write-confirmation-middleware.ts"
@@ -60,29 +61,30 @@ const AppRpcsLayer = AppRpcs.toLayer(
   }),
 )
 
-const TestLayer = AppRpcsLayer.pipe(
-  Layer.provideMerge(
-    Layer.mergeAll(
-      SessionRpcLayer,
-      WriteConfirmationMiddleware.layerRpc,
-      WriteConfirmationMiddleware.layerRpcClient,
-      NotesLayer,
-      DocumentsLayer,
-      OrganizationAudienceLayer,
-      BatchAudienceLayer,
+const appRpcsLayerFromStorage = (storageLayer: Layer.Layer<SyncStorage, never, SqlClient.SqlClient | SyncWake>) =>
+  AppRpcsLayer.pipe(
+    Layer.provideMerge(
+      Layer.mergeAll(
+        SessionRpcLayer,
+        WriteConfirmationMiddleware.layerRpc,
+        WriteConfirmationMiddleware.layerRpcClient,
+        NotesLayer,
+        DocumentsLayer,
+        OrganizationAudienceLayer,
+        BatchAudienceLayer,
+      ),
     ),
-  ),
-  Layer.provideMerge(PgSyncStorage.layer),
-  Layer.provideMerge(Layer.mergeAll(PgliteClient.layer(), SyncWake.layerMemory, AppStore.layer)),
-)
+    Layer.provideMerge(storageLayer),
+    Layer.provideMerge(Layer.mergeAll(PgliteClient.layer(), SyncWake.layerMemory, AppStore.layer)),
+  )
+
+const TestLayer = appRpcsLayerFromStorage(PgSyncStorage.layer)
 
 const request: SyncRequest = { clientId: "client_1", cursors: [], watchedAudienceKeys: [], unconfirmedWriteIds: [] }
 
 const reset = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
   const appStore = yield* AppStore
-
-  yield* PgSyncStorage.createTables
 
   yield* sql`truncate sync_pending_changes, sync_version_counters, sync_row_versions, sync_write_rows,
     sync_finished_writes`.pipe(Effect.orDie)
@@ -165,3 +167,15 @@ layer(TestLayer)("Rowcast over Effect RPC", (it) => {
     }).pipe(Effect.scoped),
   )
 })
+
+it.effect("a write whose finish cannot be recorded fails on the client with SyncStorageError", () =>
+  Effect.gen(function* () {
+    const rpcClient = yield* RpcTest.makeClient(AppRpcs)
+    const writeError = yield* rpcClient.TouchNothing().pipe(asClientWrite("write_3"), Effect.flip)
+
+    expect(writeError._tag).toBe("SyncStorageError")
+  }).pipe(
+    Effect.provide(appRpcsLayerFromStorage(PgSyncStorage.layerStorage({ prefix: "never_migrated" }))),
+    Effect.scoped,
+  ),
+)
