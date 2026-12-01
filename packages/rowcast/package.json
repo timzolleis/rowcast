@@ -5,12 +5,15 @@
   "type": "module",
   "sideEffects": false,
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./indexed-db": "./src/indexed-db.ts",
+    "./sql-pg": "./src/server/pg-sync-wake.ts"
   },
   "scripts": {
     "test": "vitest run"
   },
   "devDependencies": {
+    "@effect/platform-browser": "4.1.7",
     "@effect/platform-node": "4.1.7",
     "@effect/sql-pg": "4.1.7",
     "@effect/sql-pglite": "4.1.7",
@@ -24,6 +27,16 @@
     "vitest": "5.0.5"
   },
   "peerDependencies": {
+    "@effect/platform-browser": "^4.1.7",
+    "@effect/sql-pg": "^4.1.7",
     "effect": "^4.1.7"
+  },
+  "peerDependenciesMeta": {
+    "@effect/sql-pg": {
+      "optional": true
+    },
+    "@effect/platform-browser": {
+      "optional": true
+    }
   }
 }

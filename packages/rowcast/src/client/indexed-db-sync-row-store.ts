@@ -1,167 +1,150 @@
+import * as IndexedDb from "@effect/platform-browser/IndexedDb"
+import * as IndexedDbDatabase from "@effect/platform-browser/IndexedDbDatabase"
+import * as IndexedDbTable from "@effect/platform-browser/IndexedDbTable"
+import * as IndexedDbVersion from "@effect/platform-browser/IndexedDbVersion"
 import { Effect, Layer, Option, Schema } from "effect"
 import { SyncedRow } from "../sync-message.ts"
 import { SyncVersion } from "../sync-version.ts"
 import { SyncRowStore } from "./sync-row-store.ts"
 import type { StoredViewAudience } from "./sync-row-store.ts"
 
-const metaStoreName = "meta"
-const viewAudienceStoreName = "viewAudiences"
-const rowStoreName = "rows"
-const clientIdKey = "clientId"
 const keySeparator = "\u0000"
 
-const StoredViewAudienceRecord = Schema.Struct({
-  key: Schema.String,
-  viewName: Schema.String,
-  audienceKey: Schema.String,
-  cursor: Schema.NullOr(SyncVersion),
+const legacyMetaTable = IndexedDbTable.make({ name: "meta", schema: Schema.Struct({}) })
+
+const clientTable = IndexedDbTable.make({
+  name: "client",
+  schema: Schema.Struct({ clientId: Schema.String }),
+  keyPath: "clientId",
 })
 
-const StoredRowRecord = Schema.Struct({
-  viewAudienceKey: Schema.String,
-  id: Schema.String,
-  row: Schema.Unknown,
+const viewAudienceTable = IndexedDbTable.make({
+  name: "viewAudiences",
+  schema: Schema.Struct({
+    key: Schema.String,
+    viewName: Schema.String,
+    audienceKey: Schema.String,
+    cursor: Schema.NullOr(SyncVersion),
+  }),
+  keyPath: "key",
 })
 
-const isClientId = Schema.is(Schema.String)
+const syncedRowTable = IndexedDbTable.make({
+  name: "rows",
+  schema: Schema.Struct({ viewAudienceKey: Schema.String, id: Schema.String, row: Schema.Unknown }),
+  keyPath: ["viewAudienceKey", "id"],
+  indexes: { viewAudienceKey: "viewAudienceKey" },
+})
+
+const syncRowStoreSchema = IndexedDbDatabase.make(
+  IndexedDbVersion.make(legacyMetaTable, viewAudienceTable, syncedRowTable),
+  (initialQuery) =>
+    Effect.gen(function* () {
+      yield* initialQuery.createObjectStore("meta")
+      yield* initialQuery.createObjectStore("viewAudiences")
+      yield* initialQuery.createObjectStore("rows")
+      yield* initialQuery.createIndex("rows", "viewAudienceKey")
+    }),
+).add(IndexedDbVersion.make(clientTable, viewAudienceTable, syncedRowTable), (legacyQuery, clientQuery) =>
+  Effect.gen(function* () {
+    yield* legacyQuery.deleteObjectStore("meta")
+    yield* clientQuery.createObjectStore("client")
+  }),
+)
+
+const globalIndexedDbLayer = Layer.effect(
+  IndexedDb.IndexedDb,
+  Effect.sync(() => IndexedDb.make({ indexedDB: globalThis.indexedDB, IDBKeyRange: globalThis.IDBKeyRange })),
+)
 
 const viewAudienceRecordKey = (viewAudience: { readonly viewName: string; readonly audienceKey: string }) =>
   `${viewAudience.viewName}${keySeparator}${viewAudience.audienceKey}`
 
-const requestOutcome = <Outcome>(request: IDBRequest<Outcome>) =>
-  Effect.callback<Outcome>((resume) => {
-    request.addEventListener("success", () => resume(Effect.succeed(request.result)))
-    request.addEventListener("error", () => resume(Effect.die(request.error)))
-  })
-
-const transactionDone = (transaction: IDBTransaction) =>
-  Effect.callback<void>((resume) => {
-    transaction.addEventListener("complete", () => resume(Effect.void))
-    transaction.addEventListener("error", () => resume(Effect.die(transaction.error)))
-    transaction.addEventListener("abort", () => resume(Effect.die(transaction.error)))
-  })
-
-const openDatabase = (databaseName: string) =>
-  Effect.acquireRelease(
-    Effect.suspend(() => {
-      const openRequest = indexedDB.open(databaseName, 1)
-
-      openRequest.addEventListener("upgradeneeded", () => {
-        const database = openRequest.result
-
-        database.createObjectStore(metaStoreName)
-        database.createObjectStore(viewAudienceStoreName, { keyPath: "key" })
-
-        database
-          .createObjectStore(rowStoreName, { keyPath: ["viewAudienceKey", "id"] })
-          .createIndex("viewAudienceKey", "viewAudienceKey")
-      })
-
-      return requestOutcome(openRequest)
-    }),
-    (database) => Effect.sync(() => database.close()),
-  )
-
-const rowsInViewAudienceRange = (viewAudienceKey: string) => IDBKeyRange.bound([viewAudienceKey], [viewAudienceKey, []])
+const syncedRowFromStored = (storedRow: { readonly id: string; readonly row: unknown }) =>
+  SyncedRow.make({ id: storedRow.id, row: storedRow.row })
 
 export const layerIndexedDb = (databaseName: string) =>
   Layer.effect(
     SyncRowStore,
     Effect.gen(function* () {
-      const database = yield* openDatabase(databaseName)
-      const decodeViewAudienceRecords = Schema.decodeUnknownEffect(Schema.Array(StoredViewAudienceRecord))
-      const decodeRowRecords = Schema.decodeUnknownEffect(Schema.Array(StoredRowRecord))
+      const queryBuilder = yield* syncRowStoreSchema.getQueryBuilder
+      const clientQuery = queryBuilder.from("client")
+      const viewAudienceQuery = queryBuilder.from("viewAudiences")
+      const syncedRowQuery = queryBuilder.from("rows")
 
       return SyncRowStore.of({
         isSharedBetweenTabs: true,
         claimClientId: (candidateClientId) =>
-          Effect.callback<string>((resume) => {
-            const transaction = database.transaction(metaStoreName, "readwrite")
-            const metaStore = transaction.objectStore(metaStoreName)
-            const storedClientIdRequest: IDBRequest<unknown> = metaStore.get(clientIdKey)
+          clientQuery
+            .select()
+            .first()
+            .pipe(
+              Effect.map((storedClient) => storedClient.clientId),
+              Effect.catchTag("NoSuchElementError", () =>
+                Effect.as(clientQuery.insert({ clientId: candidateClientId }), candidateClientId),
+              ),
+              queryBuilder.withTransaction({ tables: ["client"], mode: "readwrite" }),
+              Effect.orDie,
+            ),
+        loadRows: (input) => {
+          const viewAudienceKey = viewAudienceRecordKey(input)
 
-            storedClientIdRequest.addEventListener("success", () => {
-              const storedClientId = storedClientIdRequest.result
+          return Effect.forEach(input.ids, (id) => syncedRowQuery.select().equals([viewAudienceKey, id])).pipe(
+            Effect.map((storedRowsById) => storedRowsById.flat().map(syncedRowFromStored)),
+            queryBuilder.withTransaction({ tables: ["rows"], mode: "readonly" }),
+            Effect.orDie,
+          )
+        },
+        loadViewAudiences: Effect.all([viewAudienceQuery.select(), syncedRowQuery.select()]).pipe(
+          Effect.map(([viewAudienceRecords, storedRows]) =>
+            viewAudienceRecords.map((viewAudienceRecord): StoredViewAudience => ({
+              viewName: viewAudienceRecord.viewName,
+              audienceKey: viewAudienceRecord.audienceKey,
+              cursor: Option.fromNullishOr(viewAudienceRecord.cursor),
+              syncedRows: storedRows
+                .filter((storedRow) => storedRow.viewAudienceKey === viewAudienceRecord.key)
+                .map(syncedRowFromStored),
+            })),
+          ),
+          queryBuilder.withTransaction({ tables: ["viewAudiences", "rows"], mode: "readonly" }),
+          Effect.orDie,
+        ),
+        saveRowsChange: (rowsChange) => {
+          const viewAudienceKey = viewAudienceRecordKey(rowsChange)
 
-              if (isClientId(storedClientId)) {
-                resume(Effect.succeed(storedClientId))
+          return Effect.gen(function* () {
+            if (rowsChange.resets) yield* syncedRowQuery.delete("viewAudienceKey").equals(viewAudienceKey)
 
-                return
-              }
-
-              metaStore.put(candidateClientId, clientIdKey)
-              transaction.addEventListener("complete", () => resume(Effect.succeed(candidateClientId)))
-            })
-
-            transaction.addEventListener("abort", () => resume(Effect.die(transaction.error)))
-          }),
-        loadRows: (input) =>
-          Effect.gen(function* () {
-            const viewAudienceKey = viewAudienceRecordKey(input)
-            const transaction = database.transaction(rowStoreName)
-            const rowStore = transaction.objectStore(rowStoreName)
-            const rowRequests = input.ids.map((id): IDBRequest<unknown> => rowStore.get([viewAudienceKey, id]))
-
-            yield* transactionDone(transaction)
-
-            const rowRecords = yield* decodeRowRecords(
-              rowRequests.map((rowRequest) => rowRequest.result).filter((storedRow) => storedRow !== undefined),
+            yield* Effect.forEach(
+              rowsChange.removedIds,
+              (removedId) => syncedRowQuery.delete().equals([viewAudienceKey, removedId]),
+              { discard: true },
             )
 
-            return rowRecords.map((rowRecord) => SyncedRow.make({ id: rowRecord.id, row: rowRecord.row }))
-          }).pipe(Effect.orDie),
-        loadViewAudiences: Effect.gen(function* () {
-          const transaction = database.transaction([viewAudienceStoreName, rowStoreName])
-          const viewAudiencesRequest = transaction.objectStore(viewAudienceStoreName).getAll()
-          const rowsRequest = transaction.objectStore(rowStoreName).getAll()
+            yield* syncedRowQuery.upsertAll(
+              rowsChange.changed.map((syncedRow) => ({ viewAudienceKey, id: syncedRow.id, row: syncedRow.row })),
+            )
 
-          yield* transactionDone(transaction)
-
-          const viewAudienceRecords = yield* decodeViewAudienceRecords(viewAudiencesRequest.result)
-          const rowRecords = yield* decodeRowRecords(rowsRequest.result)
-
-          return viewAudienceRecords.map((viewAudienceRecord): StoredViewAudience => ({
-            viewName: viewAudienceRecord.viewName,
-            audienceKey: viewAudienceRecord.audienceKey,
-            cursor: Option.fromNullishOr(viewAudienceRecord.cursor),
-            syncedRows: rowRecords
-              .filter((rowRecord) => rowRecord.viewAudienceKey === viewAudienceRecord.key)
-              .map((rowRecord) => SyncedRow.make({ id: rowRecord.id, row: rowRecord.row })),
-          }))
-        }).pipe(Effect.orDie),
-        saveRowsChange: (rowsChange) =>
-          Effect.suspend(() => {
-            const viewAudienceKey = viewAudienceRecordKey(rowsChange)
-            const transaction = database.transaction([viewAudienceStoreName, rowStoreName], "readwrite")
-            const rowStore = transaction.objectStore(rowStoreName)
-
-            if (rowsChange.resets) rowStore.delete(rowsInViewAudienceRange(viewAudienceKey))
-
-            for (const removedId of rowsChange.removedIds) rowStore.delete([viewAudienceKey, removedId])
-
-            for (const syncedRow of rowsChange.changed) {
-              rowStore.put({ viewAudienceKey, id: syncedRow.id, row: syncedRow.row })
-            }
-
-            transaction.objectStore(viewAudienceStoreName).put({
+            yield* viewAudienceQuery.upsert({
               key: viewAudienceKey,
               viewName: rowsChange.viewName,
               audienceKey: rowsChange.audienceKey,
               cursor: Option.getOrNull(rowsChange.cursor),
             })
+          }).pipe(queryBuilder.withTransaction({ tables: ["viewAudiences", "rows"], mode: "readwrite" }), Effect.orDie)
+        },
+        deleteViewAudience: (viewAudience) => {
+          const viewAudienceKey = viewAudienceRecordKey(viewAudience)
 
-            return transactionDone(transaction)
-          }),
-        deleteViewAudience: (viewAudience) =>
-          Effect.suspend(() => {
-            const viewAudienceKey = viewAudienceRecordKey(viewAudience)
-            const transaction = database.transaction([viewAudienceStoreName, rowStoreName], "readwrite")
-
-            transaction.objectStore(rowStoreName).delete(rowsInViewAudienceRange(viewAudienceKey))
-            transaction.objectStore(viewAudienceStoreName).delete(viewAudienceKey)
-
-            return transactionDone(transaction)
-          }),
+          return Effect.all([
+            syncedRowQuery.delete("viewAudienceKey").equals(viewAudienceKey),
+            viewAudienceQuery.delete().equals(viewAudienceKey),
+          ]).pipe(
+            queryBuilder.withTransaction({ tables: ["viewAudiences", "rows"], mode: "readwrite" }),
+            Effect.asVoid,
+            Effect.orDie,
+          )
+        },
       })
     }),
-  )
+  ).pipe(Layer.provide(syncRowStoreSchema.layer(databaseName)), Layer.provide(globalIndexedDbLayer), Layer.orDie)

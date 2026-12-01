@@ -6,6 +6,8 @@ export const viewAudienceWakeKey = (input: { readonly viewName: string; readonly
 
 export const clientWakeKey = (clientId: string) => `client\u0000${clientId}`
 
+export const everyStreamWakeKey = "\u0000every-stream"
+
 export class SyncWake extends Context.Service<
   SyncWake,
   {

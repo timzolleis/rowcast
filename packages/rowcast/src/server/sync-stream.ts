@@ -5,7 +5,7 @@ import type { SyncedRow, SyncMessage, SyncRequest } from "../sync-message.ts"
 import { firstSyncVersion } from "../sync-version.ts"
 import type { SyncVersion } from "../sync-version.ts"
 import { SyncStorage } from "./sync-storage.ts"
-import { clientWakeKey, SyncWake, viewAudienceWakeKey } from "./sync-wake.ts"
+import { clientWakeKey, everyStreamWakeKey, SyncWake, viewAudienceWakeKey } from "./sync-wake.ts"
 
 export type ViewAudienceReader = {
   readonly view: { readonly name: string }
@@ -214,14 +214,21 @@ export const openSyncStream = <Requirements>(input: {
         ...(finishedWrites.length === 0 ? [] : [WritesFinished.make({ writes: finishedWrites })]),
       ])
 
+      const sendEveryChange = Effect.andThen(
+        Effect.forEach(readers, sendReaderChanges, { discard: true }),
+        sendNewlyFinishedWrites,
+      )
+
       const followWakes: Effect.Effect<never> = Effect.forever(
         Effect.flatMap(PubSub.take(wakeKeys), (wakeKey) =>
-          wakeKey === clientWakeKey(request.clientId)
-            ? sendNewlyFinishedWrites
-            : Option.match(Option.fromNullishOr(readerPerWakeKey.get(wakeKey)), {
-                onNone: () => Effect.void,
-                onSome: sendReaderChanges,
-              }),
+          wakeKey === everyStreamWakeKey
+            ? sendEveryChange
+            : wakeKey === clientWakeKey(request.clientId)
+              ? sendNewlyFinishedWrites
+              : Option.match(Option.fromNullishOr(readerPerWakeKey.get(wakeKey)), {
+                  onNone: () => Effect.void,
+                  onSome: sendReaderChanges,
+                }),
         ),
       )
 

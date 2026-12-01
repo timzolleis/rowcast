@@ -13,8 +13,6 @@ export { SyncClient, WatchRefused } from "./client/sync-client.ts"
 
 export type { OptimisticRows, SyncClientService, WatchedRowsChange } from "./client/sync-client.ts"
 
-export { layerIndexedDb as layerIndexedDbSyncRowStore } from "./client/indexed-db-sync-row-store.ts"
-
 export { SyncLeader } from "./client/sync-leader.ts"
 
 export { SyncRowStore } from "./client/sync-row-store.ts"

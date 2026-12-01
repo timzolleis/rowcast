@@ -1,6 +1,6 @@
 import "fake-indexeddb/auto"
 import { expect, it } from "@effect/vitest"
-import { Effect, Option } from "effect"
+import { Context, Effect, Exit, Layer, Option } from "effect"
 import { layerIndexedDb } from "../src/client/indexed-db-sync-row-store.ts"
 import { SyncRowStore } from "../src/client/sync-row-store.ts"
 import { SyncedRow } from "../src/sync-message.ts"
@@ -140,6 +140,97 @@ it.effect("rows are loaded by id, without the ones that are not stored", () =>
       expect(yield* syncRowStore.loadRows({ ...notesInOrganizationOne, ids: ["note_2", "note_7"] })).toEqual([
         noteRow("note_2", "Two"),
       ])
+    }),
+  ),
+)
+
+const createLegacyDatabase = (databaseName: string) =>
+  Effect.callback<void>((resume) => {
+    const openRequest = indexedDB.open(databaseName, 1)
+
+    openRequest.addEventListener("upgradeneeded", () => {
+      const legacyDatabase = openRequest.result
+
+      legacyDatabase.createObjectStore("meta")
+      legacyDatabase.createObjectStore("viewAudiences", { keyPath: "key" })
+
+      legacyDatabase
+        .createObjectStore("rows", { keyPath: ["viewAudienceKey", "id"] })
+        .createIndex("viewAudienceKey", "viewAudienceKey")
+    })
+
+    openRequest.addEventListener("success", () => {
+      const legacyDatabase = openRequest.result
+      const transaction = legacyDatabase.transaction(["meta", "viewAudiences", "rows"], "readwrite")
+      const viewAudienceKey = "Notes\u0000Organization:org_1"
+
+      transaction.objectStore("meta").put("client_legacy", "clientId")
+
+      transaction.objectStore("viewAudiences").put({ key: viewAudienceKey, ...notesInOrganizationOne, cursor: 3 })
+
+      transaction.objectStore("rows").put({ viewAudienceKey, id: "note_1", row: { noteId: "note_1", title: "One" } })
+
+      transaction.addEventListener("complete", () => {
+        legacyDatabase.close()
+        resume(Effect.void)
+      })
+    })
+  })
+
+it.effect("a database written by the first store shape is upgraded: its rows stay, its client id is claimed anew", () =>
+  Effect.gen(function* () {
+    yield* createLegacyDatabase("legacy")
+
+    yield* inDatabase(
+      "legacy",
+      Effect.gen(function* () {
+        const syncRowStore = yield* SyncRowStore
+
+        expect(yield* storedTitles).toEqual([{ ...notesInOrganizationOne, cursor: 3, ids: ["note_1"] }])
+        expect(yield* syncRowStore.claimClientId("client_new")).toBe("client_new")
+      }),
+    )
+  }),
+)
+
+it.effect("two tabs that claim a client id at once agree on one", () =>
+  Effect.gen(function* () {
+    const claim = (candidateClientId: string) =>
+      inDatabase(
+        "client-id-at-once",
+        Effect.flatMap(Effect.service(SyncRowStore), (store) => store.claimClientId(candidateClientId)),
+      )
+
+    const claimedClientIds = yield* Effect.all([claim("client_1"), claim("client_2")], { concurrency: "unbounded" })
+
+    expect(new Set(claimedClientIds).size).toBe(1)
+  }),
+)
+
+it.effect("a saved change is visible to another tab as soon as the save returns", () =>
+  Effect.gen(function* () {
+    const otherTabContext = yield* Layer.build(layerIndexedDb("other-tab"))
+    const otherTabStore = Context.get(otherTabContext, SyncRowStore)
+
+    yield* inDatabase("other-tab", saveNotes({ cursor: 3, changed: [noteRow("note_1", "One")] }))
+
+    expect(yield* otherTabStore.loadRows({ ...notesInOrganizationOne, ids: ["note_1"] })).toEqual([
+      noteRow("note_1", "One"),
+    ])
+  }).pipe(Effect.scoped),
+)
+
+it.effect("a change that cannot be stored leaves the stored rows as they were", () =>
+  inDatabase(
+    "aborted",
+    Effect.gen(function* () {
+      yield* saveNotes({ cursor: 3, changed: [noteRow("note_1", "One")] })
+
+      const uncloneableRow = SyncedRow.make({ id: "note_2", row: () => "Two" })
+      const saveExit = yield* Effect.exit(saveNotes({ cursor: 5, resets: true, changed: [uncloneableRow] }))
+
+      expect(Exit.isFailure(saveExit)).toBe(true)
+      expect(yield* storedTitles).toEqual([{ ...notesInOrganizationOne, cursor: 3, ids: ["note_1"] }])
     }),
   ),
 )

@@ -185,6 +185,17 @@ const SyncStorageLayer = PgSyncStorage.layer.pipe(Layer.provide(SyncWake.layerMe
 
 It uses your `SqlClient`, so it joins your transactions. `PgSyncStorage.createTables` creates its tables. `SyncWake` tells open streams that something changed; the memory layer is for one server process.
 
+With several server processes, wake them all through Postgres `LISTEN`/`NOTIFY` instead:
+
+```ts
+import { PgSyncWake } from "rowcast/sql-pg"
+
+const SyncStorageLayer = PgSyncStorage.layer.pipe(Layer.provide(PgSyncWake.layer), Layer.provide(PgClientLayer))
+```
+
+- Each process holds one `LISTEN` connection. The layer is ready once it listens.
+- If that connection drops, it reconnects, then every open stream reads again, since wakes sent meanwhile are lost.
+
 Run its upkeep in one process:
 
 ```ts
@@ -247,8 +258,12 @@ It needs your `HttpClient`, and does not compile unless a group contains `AppSyn
 Give it a place to keep rows, so a reload shows them at once and only asks for what changed since:
 
 ```ts
+import { layerIndexedDbSyncRowStore } from "rowcast/indexed-db"
+
 const SyncRowStoreLayer = layerIndexedDbSyncRowStore("app-sync")
 ```
+
+The IndexedDB store has its own entry, `rowcast/indexed-db`, and is built on the IndexedDB modules of `@effect/platform-browser`: install that package in the browser app. A server needs neither. A database written by an earlier version of the store is upgraded when it opens: its rows and cursors stay, and the client claims a new client id.
 
 `SyncRowStore.layerMemory` keeps them for the life of the page. `SyncRowStore` is a port: implement it for another store.
 
@@ -364,6 +379,7 @@ Built and tested (`packages/rowcast/src`):
 - `SyncStorage`, the storage port, and `PgSyncStorage`, its Postgres adapter: versions assigned after commit, write confirmations, leftovers, retention.
 - `SyncMaintenance`: numbers leftover changes and deletes old records on a schedule. A cursor older than the deleted versions, or newer than the server's newest version, gets a first load.
 - `SyncWake`, which wakes open streams, with an in-memory layer for one server process.
+- `PgSyncWake.layer` (`rowcast/sql-pg`): `SyncWake` across server processes through Postgres `LISTEN`/`NOTIFY`. Tested against a real Postgres with two `PgClient`s as two servers: a wake reaches the other server, the notifying server's own subscriber gets it once, a key list above the 8000-byte payload limit arrives complete over several notifications, and after its `LISTEN` connection is terminated a server reconnects and wakes every stream. Like the concurrency test, skipped unless `SYNC_TEST_POSTGRES_URL` is set.
 - `AppSync.rpc`, and `WriteConfirmationMiddleware` for RPC on both sides, tested end to end in process: a write over RPC is confirmed on the same client's stream, and a write that changes nothing is reported as finished.
 - `SyncClient.Service`, with `watch` and `action` (client steps 1 to 3), tested against the server over an in-process RPC client: rows follow writes, an optimistic row shows at once and gives way to the server's row, a failed send removes it, a write that changes nothing removes it, watching an on-demand audience loads it, a refused audience fails the watch.
 - `SyncRowStore`, the client's row store port, with a memory layer and an IndexedDB layer: a client that starts again shows the stored rows, keeps its client id and asks for changes after its cursor. The IndexedDB layer is tested against `fake-indexeddb`, and in Chromium by the browser examples.
@@ -379,7 +395,6 @@ Not built:
 - `refreshOn` (an eager audience changing while a stream is open) and `Audience.Public`.
 - A minimum interval between reads, and shared reads between streams.
 - Access is checked when a stream opens, not again: a user who loses access keeps getting rows until the stream reconnects.
-- `SyncWake` across several servers (Postgres `LISTEN`/`NOTIFY`).
 - On the client: a hidden tab skipping reads until it is shown, a tab ignoring audiences only other tabs watch, giving up the stream on `freeze` or `pagehide`, pending writes kept across a reload, stored rows surviving a row schema change (change the database name when a row's schema changes), batching of restarts, a growing reconnect delay, and adapters for `Atom` and plain React.
 - A server reset that the cursor does not show: a cursor above the server's newest version gets a first load, but after a reset the server can pass that cursor again, and then the client keeps old rows. That needs an id of the server's data in the request.
 - A row's "saving" state in a TanStack DB collection, and a helper for write errors in Effect UI commands.
@@ -397,7 +412,7 @@ pnpm check
 pnpm test
 ```
 
-One test needs a real Postgres, because it runs transactions at the same time. It is skipped unless `SYNC_TEST_POSTGRES_URL` points at a server where it may create and drop a database:
+Two test files need a real Postgres: the concurrency test runs transactions at the same time, and `PgSyncWake` needs `LISTEN`/`NOTIFY`. They are skipped unless `SYNC_TEST_POSTGRES_URL` points at a server where they may create and drop a database:
 
 ```sh
 SYNC_TEST_POSTGRES_URL=postgres://user:password@localhost:5432/postgres pnpm test
