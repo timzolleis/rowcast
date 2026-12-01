@@ -248,7 +248,7 @@ layer(TestLayer)("PgSyncStorage", (it) => {
       yield* recordNoteChanges({ ids: ["note_1"], writeId: Option.none() })
       yield* TestClock.adjust("31 days")
       yield* recordNoteChanges({ ids: ["note_2"], writeId: Option.none() })
-      yield* syncStorage.deleteRowVersionsOlderThan(Duration.days(30))
+      yield* syncStorage.deleteRecordsOlderThan(Duration.days(30))
 
       expect(yield* listNoteVersions({ cursor: 0, limit: 10 })).toEqual([{ rowId: "note_2", version: 2 }])
     }),

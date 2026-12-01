@@ -1,10 +1,12 @@
 import { PgliteClient } from "@effect/sql-pglite"
 import { expect, layer } from "@effect/vitest"
-import { Effect, Layer, Option, Queue, Ref, Stream } from "effect"
+import { Duration, Effect, Exit, Layer, Option, Queue, Ref, Stream } from "effect"
+import { TestClock } from "effect/testing"
 import { SqlClient } from "effect/sql"
 import { CurrentClientWrite } from "../src/current-client-write.ts"
 import { PgSyncStorage } from "../src/server/pg-sync-storage.ts"
 import { SyncStorage } from "../src/server/sync-storage.ts"
+import { openSyncStream } from "../src/server/sync-stream.ts"
 import { SyncWake } from "../src/server/sync-wake.ts"
 import type { SyncMessage, SyncRequest } from "../src/sync-message.ts"
 import { SyncVersion } from "../src/sync-version.ts"
@@ -83,6 +85,62 @@ const notesCursor = (cursor: number) => ({
 })
 
 layer(TestLayer)("Rowcast.stream", (it) => {
+  it.effect("a client whose cursor is older than the deleted versions gets the rows from the start", () =>
+    Effect.gen(function* () {
+      yield* reset
+
+      const syncStorage = yield* SyncStorage
+
+      yield* writeNote({ noteId: "note_1", title: "One" })
+      yield* TestClock.adjust("31 days")
+      yield* writeNote({ noteId: "note_2", title: "Two" })
+      yield* syncStorage.deleteRecordsOlderThan(Duration.days(30))
+
+      const [staleClientFrame] = yield* firstMessages({ ...emptyRequest, cursors: [notesCursor(0)] }, 1)
+      const [currentClientFrame] = yield* firstMessages({ ...emptyRequest, cursors: [notesCursor(1)] }, 1)
+
+      expect(staleClientFrame).toMatchObject({ resets: true, changed: [{ id: "note_1" }, { id: "note_2" }] })
+      expect(currentClientFrame).toMatchObject({ resets: false, changed: [{ id: "note_2" }] })
+    }),
+  )
+
+  it.effect("a watched key that cannot be decoded is ignored", () =>
+    Effect.gen(function* () {
+      yield* reset
+      yield* writeNote({ noteId: "note_1", title: "One" })
+
+      const [firstFrame] = yield* firstMessages({ ...emptyRequest, watchedAudienceKeys: ["Batch:%E0%A4%A"] }, 1)
+
+      expect(firstFrame).toMatchObject({ viewName: "Notes", changed: [{ id: "note_1" }] })
+    }),
+  )
+
+  it.effect("a stream whose read dies ends with that defect instead of staying open and silent", () =>
+    Effect.gen(function* () {
+      yield* reset
+
+      const streamExit = yield* openSyncStream({
+        pageSize: 2,
+        request: emptyRequest,
+        viewReaders: [
+          () =>
+            Effect.succeed({
+              readers: [
+                {
+                  view: { name: "Notes" },
+                  audience: { key: "Organization:org_1" },
+                  listRows: () => Effect.die("the read broke"),
+                },
+              ],
+              refusedKeys: [],
+            }),
+        ],
+      }).pipe(Stream.runCollect, Effect.exit)
+
+      expect(Exit.isFailure(streamExit)).toBe(true)
+    }),
+  )
+
   it.effect("a client without a cursor gets the rows in pages, the cursor on the last page", () =>
     Effect.gen(function* () {
       yield* reset

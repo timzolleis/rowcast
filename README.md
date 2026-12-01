@@ -185,6 +185,15 @@ const SyncStorageLayer = PgSyncStorage.layer.pipe(Layer.provide(SyncWake.layerMe
 
 It uses your `SqlClient`, so it joins your transactions. `PgSyncStorage.createTables` creates its tables. `SyncWake` tells open streams that something changed; the memory layer is for one server process.
 
+Run its upkeep in one process:
+
+```ts
+const SyncMaintenanceLayer = SyncMaintenance.layer({ keepRecordsFor: "30 days" }).pipe(Layer.provide(SyncStorageLayer))
+```
+
+- It numbers changes whose numbering never ran, because the server stopped right after a commit. Without it such a change waits for the next write to the same view and audience.
+- It deletes change records older than `keepRecordsFor`. A client that was away longer loads its rows from the start.
+
 Then hand it your events where you already append them, once:
 
 ```ts
@@ -250,8 +259,8 @@ const notes = syncClient.watch(Notes, OrganizationAudience.make({ organizationId
 const documents = syncClient.watch(Documents, BatchAudience.make({ batchId }))
 ```
 
-- Each is a `Stream<ReadonlyArray<Row>>`: the current rows, then each new state.
-- Watching an `on-demand` audience starts syncing it; ending the stream stops.
+- Each is a `Stream<ReadonlyArray<Row>>`: the current rows, then each new state. It emits nothing until the rows are loaded, so an empty array means "no rows", never "not loaded yet".
+- Watching an `on-demand` audience starts syncing it. After the last watcher ends, the server keeps sending it until the stream next reconnects or restarts; the rows stay stored for the next watch.
 - Two watchers of one audience share it.
 
 ### 3. Write with optimistic rows
@@ -263,7 +272,7 @@ const renameNote = syncClient.action(Notes, {
 })
 ```
 
-Each write gets an id. The optimistic row stays until the stream says that write is in, or `send` fails.
+Each write gets an id. The optimistic row stays until the stream says that write is in, or `send` fails or is interrupted.
 
 ### 4. Use it in your UI
 
@@ -272,7 +281,7 @@ Adapters for TanStack DB, `Atom`, Effect UI and plain React.
 ## How it works
 
 - `publish` records "row X changed for audience Y" in your transaction.
-- After commit, each change gets a version number, in commit order.
+- After commit, each change gets a version number. A version is only handed out for a committed change, so nothing appears below a cursor a client already read.
 - Many writes to one row leave one entry.
 - The stream reads entries after the client's cursor, then reads the rows as they are now.
 - First load pages through `list`, then follows the entries.
@@ -288,6 +297,7 @@ Built and tested (`packages/rowcast/src`):
 - `Rowcast.make(...).add(...)` and `publish` (steps 4 and 8).
 - `AppSync.stream(request)` (step 7): first load in pages, changes after a cursor, removed rows, write confirmations in the frame, watched audiences, refused and dropped audiences.
 - `SyncStorage`, the storage port, and `PgSyncStorage`, its Postgres adapter: versions assigned after commit, write confirmations, leftovers, retention.
+- `SyncMaintenance`: numbers leftover changes and deletes old records on a schedule. A cursor older than the deleted versions gets a first load.
 - `SyncWake`, which wakes open streams, with an in-memory layer for one server process.
 - `AppSync.rpc`, and `WriteConfirmationMiddleware` for RPC on both sides, tested end to end in process: a write over RPC is confirmed on the same client's stream, and a write that changes nothing is reported as finished.
 - `SyncClient.Service`, with `watch` and `action` (client steps 1 to 3), tested against the server over an in-process RPC client: rows follow writes, an optimistic row shows at once and gives way to the server's row, a failed send removes it, a write that changes nothing removes it, watching an on-demand audience loads it, a refused audience fails the watch.
@@ -299,9 +309,10 @@ Built and tested (`packages/rowcast/src`):
 Not built:
 
 - `refreshOn` (an eager audience changing while a stream is open) and `Audience.Public`.
-- A minimum interval between reads, shared reads between streams, and a first load forced by an expired cursor.
+- A minimum interval between reads, and shared reads between streams.
+- Access is checked when a stream opens, not again: a user who loses access keeps getting rows until the stream reconnects.
 - `SyncWake` across several servers (Postgres `LISTEN`/`NOTIFY`).
-- On the client: `SyncLeader` (two tabs open two streams and overwrite one store), pending writes kept across a reload, batching of restarts, a growing reconnect delay, and the UI adapters.
+- On the client: `SyncLeader` (two tabs open two streams and overwrite one store), pending writes kept across a reload, stored rows surviving a row schema change (change the database name when a row's schema changes), batching of restarts, a growing reconnect delay, and the UI adapters.
 - A browser demo. `examples/notes` is a terminal demo: one server, any number of clients, Effect RPC over plain HTTP.
 
 Not designed:

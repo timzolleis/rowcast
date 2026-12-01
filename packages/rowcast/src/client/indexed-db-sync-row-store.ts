@@ -60,10 +60,7 @@ const openDatabase = (databaseName: string) =>
     (database) => Effect.sync(() => database.close()),
   )
 
-const deleteRowsInViewAudience = (rowStore: IDBObjectStore, viewAudienceKey: string) =>
-  Effect.flatMap(requestOutcome(rowStore.index("viewAudienceKey").getAllKeys(viewAudienceKey)), (rowKeys) =>
-    Effect.forEach(rowKeys, (rowKey) => requestOutcome(rowStore.delete(rowKey)), { discard: true }),
-  )
+const rowsInViewAudienceRange = (viewAudienceKey: string) => IDBKeyRange.bound([viewAudienceKey], [viewAudienceKey, []])
 
 export const layerIndexedDb = (databaseName: string) =>
   Layer.effect(
@@ -86,14 +83,13 @@ export const layerIndexedDb = (databaseName: string) =>
           ),
         loadViewAudiences: Effect.gen(function* () {
           const transaction = database.transaction([viewAudienceStoreName, rowStoreName])
+          const viewAudiencesRequest = transaction.objectStore(viewAudienceStoreName).getAll()
+          const rowsRequest = transaction.objectStore(rowStoreName).getAll()
 
-          const viewAudienceRecords = yield* decodeViewAudienceRecords(
-            yield* requestOutcome(transaction.objectStore(viewAudienceStoreName).getAll()),
-          )
+          yield* transactionDone(transaction)
 
-          const rowRecords = yield* decodeRowRecords(
-            yield* requestOutcome(transaction.objectStore(rowStoreName).getAll()),
-          )
+          const viewAudienceRecords = yield* decodeViewAudienceRecords(viewAudiencesRequest.result)
+          const rowRecords = yield* decodeRowRecords(rowsRequest.result)
 
           return viewAudienceRecords.map((viewAudienceRecord): StoredViewAudience => ({
             viewName: viewAudienceRecord.viewName,
@@ -105,44 +101,37 @@ export const layerIndexedDb = (databaseName: string) =>
           }))
         }).pipe(Effect.orDie),
         saveRowsChange: (rowsChange) =>
-          Effect.gen(function* () {
+          Effect.suspend(() => {
             const viewAudienceKey = viewAudienceRecordKey(rowsChange)
             const transaction = database.transaction([viewAudienceStoreName, rowStoreName], "readwrite")
             const rowStore = transaction.objectStore(rowStoreName)
 
-            if (rowsChange.resets) yield* deleteRowsInViewAudience(rowStore, viewAudienceKey)
+            if (rowsChange.resets) rowStore.delete(rowsInViewAudienceRange(viewAudienceKey))
 
-            yield* Effect.forEach(
-              rowsChange.removedIds,
-              (removedId) => requestOutcome(rowStore.delete([viewAudienceKey, removedId])),
-              { discard: true },
-            )
+            for (const removedId of rowsChange.removedIds) rowStore.delete([viewAudienceKey, removedId])
 
-            yield* Effect.forEach(
-              rowsChange.changed,
-              (syncedRow) => requestOutcome(rowStore.put({ viewAudienceKey, id: syncedRow.id, row: syncedRow.row })),
-              { discard: true },
-            )
+            for (const syncedRow of rowsChange.changed) {
+              rowStore.put({ viewAudienceKey, id: syncedRow.id, row: syncedRow.row })
+            }
 
-            yield* requestOutcome(
-              transaction.objectStore(viewAudienceStoreName).put({
-                key: viewAudienceKey,
-                viewName: rowsChange.viewName,
-                audienceKey: rowsChange.audienceKey,
-                cursor: Option.getOrNull(rowsChange.cursor),
-              }),
-            )
+            transaction.objectStore(viewAudienceStoreName).put({
+              key: viewAudienceKey,
+              viewName: rowsChange.viewName,
+              audienceKey: rowsChange.audienceKey,
+              cursor: Option.getOrNull(rowsChange.cursor),
+            })
 
-            yield* transactionDone(transaction)
+            return transactionDone(transaction)
           }),
         deleteViewAudience: (viewAudience) =>
-          Effect.gen(function* () {
+          Effect.suspend(() => {
             const viewAudienceKey = viewAudienceRecordKey(viewAudience)
             const transaction = database.transaction([viewAudienceStoreName, rowStoreName], "readwrite")
 
-            yield* deleteRowsInViewAudience(transaction.objectStore(rowStoreName), viewAudienceKey)
-            yield* requestOutcome(transaction.objectStore(viewAudienceStoreName).delete(viewAudienceKey))
-            yield* transactionDone(transaction)
+            transaction.objectStore(rowStoreName).delete(rowsInViewAudienceRange(viewAudienceKey))
+            transaction.objectStore(viewAudienceStoreName).delete(viewAudienceKey)
+
+            return transactionDone(transaction)
           }),
       })
     }),

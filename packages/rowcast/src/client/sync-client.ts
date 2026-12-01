@@ -1,13 +1,27 @@
-import { Context, Data, Effect, Fiber, Layer, Match, Option, Predicate, Schema, Stream, SubscriptionRef } from "effect"
+import {
+  Context,
+  Data,
+  Effect,
+  Fiber,
+  Layer,
+  Match,
+  Option,
+  Predicate,
+  Ref,
+  Schema,
+  Stream,
+  SubscriptionRef,
+} from "effect"
 import { HttpApiClient } from "effect/http-api"
 import type { HttpApi, HttpApiEndpoint, HttpApiGroup } from "effect/http-api"
 import { RpcClient } from "effect/rpc"
 import type { Rpc, RpcClientError, RpcGroup } from "effect/rpc"
-import type { AnyAudienceClass, AudienceClassValue, SyncMode } from "../audience.ts"
+import type { AnyAudienceClass, AudienceClassValue } from "../audience.ts"
 import { CurrentClientWrite } from "../current-client-write.ts"
 import type { SyncMessage, SyncRequest } from "../sync-message.ts"
-import type { SyncVersion } from "../sync-version.ts"
 import type { SyncedView } from "../synced-view.ts"
+import { emptyClientState, emptyConfirmedRows, pairKey, requestForState, stateAfterMessage } from "./client-state.ts"
+import type { ClientState, ClientView, PendingWrite, RowsEdit } from "./client-state.ts"
 import { SyncRowStore } from "./sync-row-store.ts"
 import { layerHttpApiClient, layerRpcClient } from "../write-confirmation-middleware.ts"
 import type { WriteConfirmationHttpApi, WriteConfirmationRpc } from "../write-confirmation-middleware.ts"
@@ -22,158 +36,6 @@ export type OptimisticRows<Row, Audience> = {
   readonly update: (id: string, updateRow: (viewRow: Row) => Row) => void
   readonly insert: (audience: Audience, viewRow: Row) => void
   readonly remove: (id: string) => void
-}
-
-type RowsEdit<Row> = (audienceKey: string, rowPerId: ReadonlyMap<string, Row>) => ReadonlyMap<string, Row>
-
-type ConfirmedRows = {
-  readonly encodedRowPerId: ReadonlyMap<string, unknown>
-  readonly cursor: Option.Option<SyncVersion>
-}
-
-type PendingWrite = {
-  readonly writeId: string
-  readonly viewName: string
-  readonly editRows: RowsEdit<unknown>
-  readonly touchedPairKeys: Option.Option<ReadonlyArray<string>>
-  readonly confirmedPairKeys: ReadonlyArray<string>
-}
-
-type ClientState = {
-  readonly confirmedRowsPerPairKey: ReadonlyMap<string, ConfirmedRows>
-  readonly pendingWrites: ReadonlyArray<PendingWrite>
-  readonly watchCountPerAudienceKey: ReadonlyMap<string, number>
-  readonly refusedAudienceKeys: ReadonlyArray<string>
-}
-
-const emptyClientState: ClientState = {
-  confirmedRowsPerPairKey: new Map(),
-  pendingWrites: [],
-  watchCountPerAudienceKey: new Map(),
-  refusedAudienceKeys: [],
-}
-
-const emptyConfirmedRows: ConfirmedRows = { encodedRowPerId: new Map(), cursor: Option.none() }
-
-const pairSeparator = "\u0000"
-
-const pairKey = (input: { readonly viewName: string; readonly audienceKey: string }) =>
-  `${input.viewName}${pairSeparator}${input.audienceKey}`
-
-const pairFromKey = (key: string) => {
-  const [viewName = "", audienceKey = ""] = key.split(pairSeparator)
-
-  return { viewName, audienceKey }
-}
-
-const isSettled = (state: ClientState, pendingWrite: PendingWrite) =>
-  Option.match(pendingWrite.touchedPairKeys, {
-    onNone: () => false,
-    onSome: (touchedPairKeys) =>
-      touchedPairKeys
-        .filter(
-          (touchedPairKey) =>
-            pairFromKey(touchedPairKey).viewName === pendingWrite.viewName &&
-            state.confirmedRowsPerPairKey.has(touchedPairKey),
-        )
-        .every((touchedPairKey) => pendingWrite.confirmedPairKeys.includes(touchedPairKey)),
-  })
-
-const withoutSettledWrites = (state: ClientState): ClientState => ({
-  ...state,
-  pendingWrites: state.pendingWrites.filter((pendingWrite) => !isSettled(state, pendingWrite)),
-})
-
-const stateAfterMessage = (state: ClientState, message: SyncMessage): ClientState =>
-  Match.value(message).pipe(
-    Match.tagsExhaustive({
-      RowsFrame: (rowsFrame) => {
-        const framePairKey = pairKey(rowsFrame)
-        const confirmedRows = state.confirmedRowsPerPairKey.get(framePairKey) ?? emptyConfirmedRows
-        const encodedRowPerId = new Map(rowsFrame.resets ? [] : confirmedRows.encodedRowPerId)
-
-        for (const { id, row } of rowsFrame.changed) encodedRowPerId.set(id, row)
-
-        for (const removedId of rowsFrame.removedIds) encodedRowPerId.delete(removedId)
-
-        return withoutSettledWrites({
-          ...state,
-          confirmedRowsPerPairKey: new Map(state.confirmedRowsPerPairKey).set(framePairKey, {
-            encodedRowPerId,
-            cursor:
-              rowsFrame.cursor > 0
-                ? Option.some(rowsFrame.cursor)
-                : rowsFrame.resets
-                  ? Option.none()
-                  : confirmedRows.cursor,
-          }),
-          pendingWrites: state.pendingWrites.map((pendingWrite) =>
-            rowsFrame.confirmedWriteIds.includes(pendingWrite.writeId)
-              ? { ...pendingWrite, confirmedPairKeys: [...pendingWrite.confirmedPairKeys, framePairKey] }
-              : pendingWrite,
-          ),
-        })
-      },
-      AudienceDropped: (audienceDropped) => {
-        const confirmedRowsPerPairKey = new Map(state.confirmedRowsPerPairKey)
-
-        confirmedRowsPerPairKey.delete(pairKey(audienceDropped))
-
-        return withoutSettledWrites({ ...state, confirmedRowsPerPairKey })
-      },
-      AudienceRefused: (audienceRefused) => ({
-        ...state,
-        refusedAudienceKeys: [...state.refusedAudienceKeys, audienceRefused.audienceKey],
-      }),
-      WritesFinished: (writesFinished) =>
-        withoutSettledWrites({
-          ...state,
-          pendingWrites: state.pendingWrites.map((pendingWrite) => {
-            const finishedWrite = writesFinished.writes.find(({ writeId }) => writeId === pendingWrite.writeId)
-
-            return finishedWrite === undefined
-              ? pendingWrite
-              : { ...pendingWrite, touchedPairKeys: Option.some(finishedWrite.changedViewAudiences.map(pairKey)) }
-          }),
-        }),
-    }),
-  )
-
-export type ClientView = { readonly name: string; readonly audienceName: string; readonly syncMode: SyncMode }
-
-const audienceNameInKey = (audienceKey: string) => audienceKey.split(":")[0] ?? ""
-
-const requestForState = (input: {
-  readonly clientId: string
-  readonly state: ClientState
-  readonly watchedAudienceKeys: ReadonlyArray<string>
-  readonly views: ReadonlyArray<ClientView>
-}): SyncRequest => {
-  const { state, watchedAudienceKeys, views } = input
-
-  const isHeld = (pair: { readonly viewName: string; readonly audienceKey: string }) =>
-    views.some(
-      (view) =>
-        view.name === pair.viewName &&
-        view.audienceName === audienceNameInKey(pair.audienceKey) &&
-        (view.syncMode === "eager" || watchedAudienceKeys.includes(pair.audienceKey)),
-    )
-
-  return {
-    clientId: input.clientId,
-    watchedAudienceKeys,
-    unconfirmedWriteIds: state.pendingWrites
-      .filter((pendingWrite) => Option.isNone(pendingWrite.touchedPairKeys))
-      .map((pendingWrite) => pendingWrite.writeId),
-    cursors: [...state.confirmedRowsPerPairKey.entries()].flatMap(([key, confirmedRows]) => {
-      const pair = pairFromKey(key)
-
-      return Option.match(confirmedRows.cursor, {
-        onNone: () => [],
-        onSome: (cursor) => (isHeld(pair) ? [{ ...pair, cursor }] : []),
-      })
-    }),
-  }
 }
 
 export interface SyncClientService {
@@ -234,7 +96,7 @@ const openSyncClient = (input: {
 
     const applyMessage = (message: SyncMessage) =>
       Effect.gen(function* () {
-        const nextState = stateAfterMessage(yield* SubscriptionRef.get(stateRef), message)
+        const nextState = stateAfterMessage({ state: yield* SubscriptionRef.get(stateRef), message, views })
 
         yield* Match.value(message).pipe(
           Match.tag("RowsFrame", (rowsFrame) =>
@@ -251,35 +113,41 @@ const openSyncClient = (input: {
           Match.orElse(() => Effect.void),
         )
 
-        yield* SubscriptionRef.update(stateRef, (current) => stateAfterMessage(current, message))
+        yield* SubscriptionRef.update(stateRef, (state) => stateAfterMessage({ state, message, views }))
       })
 
     const watchedKeys = (state: ClientState) => [...state.watchCountPerAudienceKey.keys()].toSorted()
 
-    const runConnection = (watchedAudienceKeys: ReadonlyArray<string>) =>
-      Effect.forever(
-        Effect.gen(function* () {
-          const state = yield* SubscriptionRef.get(stateRef)
+    const connectedKeysRef = yield* Ref.make<ReadonlyArray<string>>([])
 
-          yield* Stream.runForEach(
-            openStream(requestForState({ clientId, state, watchedAudienceKeys, views })),
-            applyMessage,
-          )
+    const runConnection = Effect.forever(
+      Effect.gen(function* () {
+        const state = yield* SubscriptionRef.get(stateRef)
+        const watchedAudienceKeys = watchedKeys(state)
 
-          yield* Effect.sleep(reconnectDelay)
-        }),
+        yield* Ref.set(connectedKeysRef, watchedAudienceKeys)
+
+        yield* Stream.runForEach(
+          openStream(requestForState({ clientId, state, watchedAudienceKeys, views })),
+          applyMessage,
+        ).pipe(Effect.catchCause((cause) => Effect.logWarning("rowcast: the sync stream ended", cause)))
+
+        yield* Effect.sleep(reconnectDelay)
+      }),
+    )
+
+    const hasUnconnectedKey = (state: ClientState) =>
+      Effect.map(Ref.get(connectedKeysRef), (connectedKeys) =>
+        watchedKeys(state).some((watchedKey) => !connectedKeys.includes(watchedKey)),
       )
 
     const superviseConnection = Effect.forever(
       Effect.gen(function* () {
-        const connectedKeys = watchedKeys(yield* SubscriptionRef.get(stateRef))
-        const connectionFiber = yield* Effect.forkChild(runConnection(connectedKeys))
+        yield* Ref.set(connectedKeysRef, watchedKeys(yield* SubscriptionRef.get(stateRef)))
 
-        yield* SubscriptionRef.changes(stateRef).pipe(
-          Stream.filter((state) => watchedKeys(state).some((watchedKey) => !connectedKeys.includes(watchedKey))),
-          Stream.runHead,
-        )
+        const connectionFiber = yield* Effect.forkChild(runConnection)
 
+        yield* SubscriptionRef.changes(stateRef).pipe(Stream.filterEffect(hasUnconnectedKey), Stream.runHead)
         yield* Fiber.interrupt(connectionFiber)
       }),
     )
@@ -342,6 +210,10 @@ const openSyncClient = (input: {
           })
 
         const rowStates = SubscriptionRef.changes(stateRef).pipe(
+          Stream.filter(
+            (state) =>
+              state.confirmedRowsPerPairKey.has(watchedPairKey) || state.refusedAudienceKeys.includes(audience.key),
+          ),
           Stream.changesWith(
             (first, second) =>
               first.confirmedRowsPerPairKey.get(watchedPairKey) ===
@@ -428,7 +300,7 @@ const openSyncClient = (input: {
 
             return yield* definition.send(input).pipe(
               Effect.provideService(CurrentClientWrite, Option.some({ clientId, writeId })),
-              Effect.tapError(() =>
+              Effect.onError(() =>
                 SubscriptionRef.update(stateRef, (state) => ({
                   ...state,
                   pendingWrites: state.pendingWrites.filter((current) => current.writeId !== writeId),
@@ -515,7 +387,9 @@ const Service =
             openStream: (request) =>
               openStream(request).pipe(
                 Stream.provideContext(context),
-                Stream.catchCause(() => Stream.empty),
+                Stream.catchCause((cause) =>
+                  Stream.fromEffectDrain(Effect.logWarning("rowcast: the sync stream failed", cause)),
+                ),
               ),
           })
         }),

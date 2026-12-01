@@ -13,6 +13,7 @@ type WriteRowRecord = {
   readonly view_name: string
   readonly audience_key: string
   readonly row_id: string
+  readonly recorded_at: Date
 }
 
 type PendingChangeRecord = {
@@ -42,6 +43,7 @@ const createTables = Effect.gen(function* () {
     view_name text not null,
     audience_key text not null,
     latest_version bigint not null,
+    purged_version bigint not null default 0,
     primary key (view_name, audience_key)
   )`
 
@@ -61,6 +63,7 @@ const createTables = Effect.gen(function* () {
     view_name text not null,
     audience_key text not null,
     row_id text not null,
+    recorded_at timestamptz not null,
     primary key (client_id, write_id, view_name, audience_key, row_id)
   )`
 
@@ -86,14 +89,14 @@ const layer = Layer.effect(
 
     const raiseLatestVersion = (input: ViewAudienceKey & { readonly rowCount: number }) =>
       Effect.gen(function* () {
-        const [counter] = yield* sql<{ readonly latestVersion: number }>`
+        const [counter] = yield* sql<{ readonly latestVersion: string }>`
           insert into sync_version_counters (view_name, audience_key, latest_version)
           values (${input.viewName}, ${input.audienceKey}, ${input.rowCount})
           on conflict (view_name, audience_key)
           do update set latest_version = sync_version_counters.latest_version + ${input.rowCount}
-          returning latest_version::int as "latestVersion"`
+          returning latest_version::text as "latestVersion"`
 
-        return counter?.latestVersion ?? 0
+        return Number(counter?.latestVersion ?? 0)
       })
 
     const numberChanges = (viewAudienceKey: ViewAudienceKey) =>
@@ -141,6 +144,7 @@ const layer = Layer.effect(
                       view_name: viewAudienceKey.viewName,
                       audience_key: viewAudienceKey.audienceKey,
                       row_id: rowId,
+                      recorded_at: changedAt,
                     }),
               ),
             )
@@ -233,24 +237,33 @@ const layer = Layer.effect(
         yield* Effect.forEach(viewAudienceKeys, numberChanges, { discard: true })
       }),
       listRowVersionsAfter: Effect.fn("PgSyncStorage.listRowVersionsAfter")(function* (input) {
-        const rowVersions = yield* sql<{ readonly rowId: string; readonly version: number }>`
-          select row_id as "rowId", version::int as "version" from sync_row_versions
+        const rowVersions = yield* sql<{ readonly rowId: string; readonly version: string }>`
+          select row_id as "rowId", version::text as "version" from sync_row_versions
           where view_name = ${input.view.name}
             and audience_key = ${input.audience.key}
             and version > ${input.cursor}
           order by version asc
           limit ${input.limit}`.pipe(Effect.orDie)
 
-        return rowVersions.map(({ rowId, version }) => ({ rowId, version: SyncVersion.make(version) }))
+        return rowVersions.map(({ rowId, version }) => ({ rowId, version: SyncVersion.make(Number(version)) }))
       }),
       getLatestVersion: Effect.fn("PgSyncStorage.getLatestVersion")(function* (viewAudience) {
-        const [counter] = yield* sql<{ readonly latestVersion: number }>`
-          select latest_version::int as "latestVersion" from sync_version_counters
+        const [counter] = yield* sql<{ readonly latestVersion: string }>`
+          select latest_version::text as "latestVersion" from sync_version_counters
           where view_name = ${viewAudience.view.name} and audience_key = ${viewAudience.audience.key}`.pipe(
           Effect.orDie,
         )
 
-        return SyncVersion.make(counter?.latestVersion ?? 0)
+        return SyncVersion.make(Number(counter?.latestVersion ?? 0))
+      }),
+      getPurgedVersion: Effect.fn("PgSyncStorage.getPurgedVersion")(function* (viewAudience) {
+        const [counter] = yield* sql<{ readonly purgedVersion: string }>`
+          select purged_version::text as "purgedVersion" from sync_version_counters
+          where view_name = ${viewAudience.view.name} and audience_key = ${viewAudience.audience.key}`.pipe(
+          Effect.orDie,
+        )
+
+        return SyncVersion.make(Number(counter?.purgedVersion ?? 0))
       }),
       listConfirmedWriteIds: Effect.fn("PgSyncStorage.listConfirmedWriteIds")(function* (input) {
         const confirmedWrites = yield* sql<{ readonly writeId: string }>`
@@ -272,24 +285,31 @@ const layer = Layer.effect(
       recordFinishedWrite: Effect.fn("PgSyncStorage.recordFinishedWrite")(function* (clientWrite) {
         const finishedAt = DateTime.toDateUtc(yield* DateTime.now)
 
-        yield* sql`
-          insert into sync_finished_writes (client_id, write_id, finished_at)
-          values (${clientWrite.clientId}, ${clientWrite.writeId}, ${finishedAt})
-          on conflict do nothing`.pipe(Effect.orDie)
+        yield* sql
+          .withTransaction(
+            Effect.andThen(
+              sql`select pg_advisory_xact_lock(hashtext(${clientWrite.clientId}))`,
+              sql`
+                insert into sync_finished_writes (client_id, write_id, finished_at)
+                values (${clientWrite.clientId}, ${clientWrite.writeId}, ${finishedAt})
+                on conflict do nothing`,
+            ),
+          )
+          .pipe(Effect.orDie)
 
         yield* sql.afterCommit(syncWake.notify([clientWakeKey(clientWrite.clientId)]))
       }),
       listFinishedWrites: Effect.fn("PgSyncStorage.listFinishedWrites")(finishedWritesWithIds),
       getFinishedWriteSequence: Effect.fn("PgSyncStorage.getFinishedWriteSequence")(function* (clientId) {
-        const [newest] = yield* sql<{ readonly sequence: number }>`
-          select coalesce(max(sequence), 0)::int as "sequence" from sync_finished_writes
+        const [newest] = yield* sql<{ readonly sequence: string }>`
+          select coalesce(max(sequence), 0)::text as "sequence" from sync_finished_writes
           where client_id = ${clientId}`.pipe(Effect.orDie)
 
-        return newest?.sequence ?? 0
+        return Number(newest?.sequence ?? 0)
       }),
       listFinishedWritesAfter: Effect.fn("PgSyncStorage.listFinishedWritesAfter")(function* ({ clientId, sequence }) {
-        const newlyFinished = yield* sql<{ readonly writeId: string; readonly sequence: number }>`
-          select write_id as "writeId", sequence::int as "sequence" from sync_finished_writes
+        const newlyFinished = yield* sql<{ readonly writeId: string; readonly sequence: string }>`
+          select write_id as "writeId", sequence::text as "sequence" from sync_finished_writes
           where client_id = ${clientId} and sequence > ${sequence}
           order by sequence`.pipe(Effect.orDie)
 
@@ -298,13 +318,28 @@ const layer = Layer.effect(
             clientId,
             writeIds: newlyFinished.map(({ writeId }) => writeId),
           }),
-          sequence: newlyFinished.at(-1)?.sequence ?? sequence,
+          sequence: Number(newlyFinished.at(-1)?.sequence ?? sequence),
         }
       }),
-      deleteRowVersionsOlderThan: Effect.fn("PgSyncStorage.deleteRowVersionsOlderThan")(function* (retention) {
+      deleteRecordsOlderThan: Effect.fn("PgSyncStorage.deleteRecordsOlderThan")(function* (retention) {
         const oldestKept = DateTime.toDateUtc(DateTime.subtractDuration(yield* DateTime.now, retention))
 
-        yield* sql`delete from sync_row_versions where changed_at < ${oldestKept}`.pipe(Effect.orDie)
+        yield* sql`
+          with deleted_versions as (
+            delete from sync_row_versions where changed_at < ${oldestKept}
+            returning view_name, audience_key, version
+          ), newest_deleted as (
+            select view_name, audience_key, max(version) as version from deleted_versions
+            group by view_name, audience_key
+          )
+          update sync_version_counters counters
+          set purged_version = greatest(counters.purged_version, newest_deleted.version)
+          from newest_deleted
+          where counters.view_name = newest_deleted.view_name
+            and counters.audience_key = newest_deleted.audience_key`.pipe(Effect.orDie)
+
+        yield* sql`delete from sync_write_rows where recorded_at < ${oldestKept}`.pipe(Effect.orDie)
+        yield* sql`delete from sync_finished_writes where finished_at < ${oldestKept}`.pipe(Effect.orDie)
       }),
     })
   }),

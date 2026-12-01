@@ -1,6 +1,6 @@
 import { PgliteClient } from "@effect/sql-pglite"
 import { expect, it } from "@effect/vitest"
-import { Context, Data, Effect, Layer, Option, Queue, Ref, Schema, Stream } from "effect"
+import { Context, Data, Effect, Fiber, Layer, Option, Queue, Ref, Schema, Stream } from "effect"
 import type { Scope } from "effect"
 import { Rpc, RpcGroup, RpcMiddleware, RpcTest } from "effect/rpc"
 import { SyncClient } from "../src/client/sync-client.ts"
@@ -258,6 +258,32 @@ clientTest(
     const watchError = yield* Effect.flip(takeUntil(documentStates, () => false))
 
     expect(watchError).toMatchObject({ audienceKey: "Batch:batch_2" })
+  }),
+)
+
+clientTest(
+  "an interrupted action removes its optimistic row",
+  Effect.gen(function* () {
+    const syncClient = yield* AppSyncClient
+    const rpcClient = yield* AppRpcClient
+    const noteStates = yield* collectRowStates(syncClient.watch(Notes, organizationOne))
+
+    const neverSent = syncClient.action(Notes, {
+      optimistic: (noteId: string, notes) => notes.update(noteId, (note) => ({ ...note, title: "Unsent" })),
+      send: () => Effect.never,
+    })
+
+    yield* rpcClient.RenameNote({ noteId: "note_1", title: "One" })
+    yield* takeUntil(noteStates, hasTitles("One"))
+
+    const actionFiber = yield* Effect.forkChild(neverSent("note_1"))
+
+    yield* takeUntil(noteStates, hasTitles("Unsent"))
+    yield* Fiber.interrupt(actionFiber)
+
+    const seenStates = yield* takeUntil(noteStates, hasTitles("One"))
+
+    expect(seenStates.at(-1)).toEqual([{ noteId: "note_1", title: "One" }])
   }),
 )
 

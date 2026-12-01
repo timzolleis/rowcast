@@ -111,6 +111,8 @@ const implementationFromDefinition = <
   }
 }
 
+const decodeUriComponent = Option.liftThrowable(decodeURIComponent)
+
 const Service =
   <Self, Options extends { readonly requires?: unknown } = {}>() =>
   <const Name extends string, const Fields extends AudienceKeyFields, const Mode extends SyncMode>(
@@ -142,7 +144,7 @@ const Service =
 
       const decodeField = Schema.decodeUnknownOption(fieldSchema)
 
-      return Option.orElse(decodeField(decodeURIComponent(keyPart)), () => decodeField(Number(keyPart)))
+      return Option.orElse(Option.flatMap(decodeUriComponent(keyPart), decodeField), () => decodeField(Number(keyPart)))
     }
 
     const decodeKey = (keyText: string): Option.Option<Value> => {

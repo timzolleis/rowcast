@@ -30,6 +30,7 @@ export class SyncStorage extends Context.Service<
       input: ViewAudience & { readonly cursor: SyncVersion; readonly limit: number },
     ): Effect.Effect<ReadonlyArray<RowVersion>>
     getLatestVersion(viewAudience: ViewAudience): Effect.Effect<SyncVersion>
+    getPurgedVersion(viewAudience: ViewAudience): Effect.Effect<SyncVersion>
     listConfirmedWriteIds(
       input: ViewAudience & {
         readonly clientId: string
@@ -47,6 +48,6 @@ export class SyncStorage extends Context.Service<
       readonly finishedWrites: ReadonlyArray<FinishedWrite>
       readonly sequence: number
     }>
-    deleteRowVersionsOlderThan(retention: Duration.Duration): Effect.Effect<void>
+    deleteRecordsOlderThan(retention: Duration.Duration): Effect.Effect<void>
   }
 >()("rowcast/SyncStorage") {}
