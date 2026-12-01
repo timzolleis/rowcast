@@ -57,14 +57,17 @@ export type WatchedRowsChange<Row> = {
 const rowsChangeBetween = <Row>(input: {
   readonly previousRowPerId: Option.Option<ReadonlyMap<string, Row>>
   readonly rowPerId: ReadonlyMap<string, Row>
+  readonly isSameRow: (previousRow: Row, viewRow: Row) => boolean
 }): WatchedRowsChange<Row> =>
   Option.match(input.previousRowPerId, {
     onNone: () => ({ resets: true, upsertedRows: [...input.rowPerId.values()], removedIds: [] }),
     onSome: (previousRowPerId) => ({
       resets: false,
-      upsertedRows: [...input.rowPerId.entries()].flatMap(([id, viewRow]) =>
-        previousRowPerId.get(id) === viewRow ? [] : [viewRow],
-      ),
+      upsertedRows: [...input.rowPerId.entries()].flatMap(([id, viewRow]) => {
+        const previousRow = previousRowPerId.get(id)
+
+        return previousRow !== undefined && input.isSameRow(previousRow, viewRow) ? [] : [viewRow]
+      }),
       removedIds: [...previousRowPerId.keys()].filter((id) => !input.rowPerId.has(id)),
     }),
   })
@@ -410,17 +413,20 @@ const openSyncClient = (input: {
       watchChanges: <Name extends string, Audience extends AnyAudienceClass, Row>(
         syncedView: SyncedView<Name, Audience, Row>,
         audience: AudienceClassValue<Audience>,
-      ) =>
-        watchRowPerId(syncedView, audience).pipe(
+      ) => {
+        const isSameRow = Schema.toEquivalence(syncedView.row)
+
+        return watchRowPerId(syncedView, audience).pipe(
           Stream.mapAccum(
             () => Option.none<ReadonlyMap<string, Row>>(),
             (previousRowPerId, rowPerId) => {
-              const rowsChange = rowsChangeBetween({ previousRowPerId, rowPerId })
+              const rowsChange = rowsChangeBetween({ previousRowPerId, rowPerId, isSameRow })
 
               return [Option.some(rowPerId), hasRowsChange(rowsChange) ? [rowsChange] : []] as const
             },
           ),
-        ),
+        )
+      },
       action:
         <Name extends string, Audience extends AnyAudienceClass, Row, Input, Success, SendError, SendRequires>(
           syncedView: SyncedView<Name, Audience, Row>,

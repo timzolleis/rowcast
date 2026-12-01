@@ -1,7 +1,7 @@
 import "fake-indexeddb/auto"
 import { PgliteClient } from "@effect/sql-pglite"
 import { expect, it } from "@effect/vitest"
-import { Context, Data, Effect, Exit, Fiber, Layer, Option, Queue, Ref, Schema, Scope, Stream } from "effect"
+import { Context, Data, Deferred, Effect, Exit, Fiber, Layer, Option, Queue, Ref, Schema, Scope, Stream } from "effect"
 import { Rpc, RpcGroup, RpcMiddleware, RpcTest } from "effect/rpc"
 import { layerIndexedDb } from "../src/client/indexed-db-sync-row-store.ts"
 import { SyncClient } from "../src/client/sync-client.ts"
@@ -192,6 +192,33 @@ clientTest(
       { resets: false, upsertedRows: [{ noteId: "note_9", title: "Refused" }], removedIds: [] },
       { resets: false, upsertedRows: [], removedIds: ["note_9"] },
     ])
+  }),
+)
+
+clientTest(
+  "watchChanges does not report a pending optimistic row again when another row changes",
+  Effect.gen(function* () {
+    const syncClient = yield* AppSyncClient
+    const rpcClient = yield* AppRpcClient
+    const sendAnswer = yield* Deferred.make<void>()
+
+    yield* rpcClient.RenameNote({ noteId: "note_1", title: "One" })
+
+    const noteChanges = yield* collectRowStates(syncClient.watchChanges(Notes, organizationOne))
+
+    const pendingRename = syncClient.action(Notes, {
+      optimistic: (noteId: string, notes) => notes.update(noteId, (note) => ({ ...note, title: "Pending" })),
+      send: () => Deferred.await(sendAnswer),
+    })
+
+    yield* takeUntil(noteChanges, (noteChange) => noteChange.upsertedRows.length > 0)
+    yield* Effect.forkScoped(pendingRename("note_1"))
+    yield* takeUntil(noteChanges, (noteChange) => noteChange.upsertedRows.some((note) => note.title === "Pending"))
+    yield* rpcClient.RenameNote({ noteId: "note_2", title: "Two" })
+
+    const [laterChange] = yield* takeUntil(noteChanges, (noteChange) => noteChange.upsertedRows.length > 0)
+
+    expect(laterChange).toEqual({ resets: false, upsertedRows: [{ noteId: "note_2", title: "Two" }], removedIds: [] })
   }),
 )
 
