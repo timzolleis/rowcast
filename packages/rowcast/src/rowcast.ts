@@ -1,20 +1,27 @@
-import { Context, Effect, Option, Schema } from "effect"
+import { Effect, Schema } from "effect"
 import type { Stream } from "effect"
+import { HttpApiEndpoint, HttpApiSchema } from "effect/http-api"
+import { Rpc } from "effect/rpc"
+import { CurrentClientWrite } from "./current-client-write.ts"
 import type { AudienceClass, AudienceKeyFields, SyncMode, TaggedEvent } from "./audience.ts"
 import { SyncStorage } from "./server/sync-storage.ts"
-import type { ClientWrite } from "./server/sync-storage.ts"
 import { openSyncStream } from "./server/sync-stream.ts"
 import type { ViewReaders } from "./server/sync-stream.ts"
 import type { SyncWake } from "./server/sync-wake.ts"
-import type { SyncMessage, SyncRequest } from "./sync-message.ts"
+import { SyncMessage, SyncRequest } from "./sync-message.ts"
 import { ViewChange } from "./synced-view.ts"
 import type { SyncedView, SyncedViewService, ViewChangeRoute } from "./synced-view.ts"
 
-export const CurrentClientWrite = Context.Reference<Option.Option<ClientWrite>>("rowcast/CurrentClientWrite", {
-  defaultValue: () => Option.none(),
-})
-
 const defaultPageSize = 500
+
+const syncRpc = <const Name extends string>(name: Name) =>
+  Rpc.make(name, { payload: SyncRequest, success: SyncMessage, stream: true })
+
+const syncEndpoint = <const Name extends string, const Path extends `/${string}`>(name: Name, path: Path) =>
+  HttpApiEndpoint.post(name, path, {
+    payload: SyncRequest,
+    success: HttpApiSchema.StreamSse({ data: Schema.toCodecJson(SyncMessage) }),
+  })
 
 export type RowcastOptions = { readonly pageSize: number }
 
@@ -48,6 +55,8 @@ export interface Rowcast<Name extends string, ViewService, StreamRequirements> {
   readonly stream: (
     request: SyncRequest,
   ) => Stream.Stream<SyncMessage, never, StreamRequirements | SyncStorage | SyncWake>
+  readonly rpc: ReturnType<typeof syncRpc<Name>>
+  readonly endpoint: <const Path extends `/${string}`>(path: Path) => ReturnType<typeof syncEndpoint<Name, Path>>
 }
 
 const makeWithViews = <Name extends string, ViewService, StreamRequirements>(
@@ -124,6 +133,8 @@ const makeWithViews = <Name extends string, ViewService, StreamRequirements>(
       viewReaders: views.map((registeredView) => registeredView.readers),
       request,
     }),
+  rpc: syncRpc(name),
+  endpoint: (path) => syncEndpoint(name, path),
 })
 
 const make = <const Name extends string>(

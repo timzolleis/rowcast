@@ -1,7 +1,7 @@
 import { Array, DateTime, Effect, Layer, Option, Order } from "effect"
 import { SqlClient } from "effect/sql"
 import { SyncStorage } from "./sync-storage.ts"
-import { SyncWake, viewAudienceWakeKey } from "./sync-wake.ts"
+import { clientWakeKey, SyncWake, viewAudienceWakeKey } from "./sync-wake.ts"
 import type { ViewChange } from "./sync-storage.ts"
 import { SyncVersion } from "../sync-version.ts"
 
@@ -65,6 +65,7 @@ const createTables = Effect.gen(function* () {
   )`
 
   yield* sql`create table if not exists sync_finished_writes (
+    sequence bigserial not null,
     client_id text not null,
     write_id text not null,
     finished_at timestamptz not null,
@@ -171,6 +172,35 @@ const layer = Layer.effect(
         write_id: input.writeId,
       }))
 
+    const finishedWritesWithIds = (input: { readonly clientId: string; readonly writeIds: ReadonlyArray<string> }) =>
+      Effect.gen(function* () {
+        const { clientId, writeIds } = input
+
+        if (!Array.isReadonlyArrayNonEmpty(writeIds)) return []
+
+        const finishedWrites = yield* sql<{ readonly writeId: string }>`
+          select write_id as "writeId" from sync_finished_writes
+          where client_id = ${clientId} and write_id in ${sql.in(writeIds)}
+          order by sequence`
+
+        const changedViewAudiences = yield* sql<ViewAudienceKey & { readonly writeId: string }>`
+          select write_id as "writeId", view_name as "viewName", audience_key as "audienceKey"
+          from sync_write_rows
+          where client_id = ${clientId} and write_id in ${sql.in(writeIds)}
+          union
+          select write_id as "writeId", view_name as "viewName", audience_key as "audienceKey"
+          from sync_pending_changes
+          where client_id = ${clientId} and write_id in ${sql.in(writeIds)}
+          order by "viewName", "audienceKey"`
+
+        return finishedWrites.map(({ writeId }) => ({
+          writeId,
+          changedViewAudiences: changedViewAudiences
+            .filter((changedViewAudience) => changedViewAudience.writeId === writeId)
+            .map(({ viewName, audienceKey }) => ({ viewName, audienceKey })),
+        }))
+      }).pipe(Effect.orDie)
+
     return SyncStorage.of({
       recordChanges: Effect.fn("PgSyncStorage.recordChanges")(function* ({ changes, clientWrite }) {
         const clientId = Option.getOrNull(Option.map(clientWrite, (write) => write.clientId))
@@ -246,31 +276,30 @@ const layer = Layer.effect(
           insert into sync_finished_writes (client_id, write_id, finished_at)
           values (${clientWrite.clientId}, ${clientWrite.writeId}, ${finishedAt})
           on conflict do nothing`.pipe(Effect.orDie)
+
+        yield* sql.afterCommit(syncWake.notify([clientWakeKey(clientWrite.clientId)]))
       }),
-      listFinishedWrites: Effect.fn("PgSyncStorage.listFinishedWrites")(function* ({ clientId, writeIds }) {
-        if (!Array.isReadonlyArrayNonEmpty(writeIds)) return []
+      listFinishedWrites: Effect.fn("PgSyncStorage.listFinishedWrites")(finishedWritesWithIds),
+      getFinishedWriteSequence: Effect.fn("PgSyncStorage.getFinishedWriteSequence")(function* (clientId) {
+        const [newest] = yield* sql<{ readonly sequence: number }>`
+          select coalesce(max(sequence), 0)::int as "sequence" from sync_finished_writes
+          where client_id = ${clientId}`.pipe(Effect.orDie)
 
-        const finishedWrites = yield* sql<{ readonly writeId: string }>`
-          select write_id as "writeId" from sync_finished_writes
-          where client_id = ${clientId} and write_id in ${sql.in(writeIds)}
-          order by write_id`.pipe(Effect.orDie)
+        return newest?.sequence ?? 0
+      }),
+      listFinishedWritesAfter: Effect.fn("PgSyncStorage.listFinishedWritesAfter")(function* ({ clientId, sequence }) {
+        const newlyFinished = yield* sql<{ readonly writeId: string; readonly sequence: number }>`
+          select write_id as "writeId", sequence::int as "sequence" from sync_finished_writes
+          where client_id = ${clientId} and sequence > ${sequence}
+          order by sequence`.pipe(Effect.orDie)
 
-        const changedViewAudiences = yield* sql<ViewAudienceKey & { readonly writeId: string }>`
-          select write_id as "writeId", view_name as "viewName", audience_key as "audienceKey"
-          from sync_write_rows
-          where client_id = ${clientId} and write_id in ${sql.in(writeIds)}
-          union
-          select write_id as "writeId", view_name as "viewName", audience_key as "audienceKey"
-          from sync_pending_changes
-          where client_id = ${clientId} and write_id in ${sql.in(writeIds)}
-          order by "viewName", "audienceKey"`.pipe(Effect.orDie)
-
-        return finishedWrites.map(({ writeId }) => ({
-          writeId,
-          changedViewAudiences: changedViewAudiences
-            .filter((changedViewAudience) => changedViewAudience.writeId === writeId)
-            .map(({ viewName, audienceKey }) => ({ viewName, audienceKey })),
-        }))
+        return {
+          finishedWrites: yield* finishedWritesWithIds({
+            clientId,
+            writeIds: newlyFinished.map(({ writeId }) => writeId),
+          }),
+          sequence: newlyFinished.at(-1)?.sequence ?? sequence,
+        }
       }),
       deleteRowVersionsOlderThan: Effect.fn("PgSyncStorage.deleteRowVersionsOlderThan")(function* (retention) {
         const oldestKept = DateTime.toDateUtc(DateTime.subtractDuration(yield* DateTime.now, retention))

@@ -42,6 +42,11 @@ export class SyncStorage extends Context.Service<
       readonly clientId: string
       readonly writeIds: ReadonlyArray<string>
     }): Effect.Effect<ReadonlyArray<FinishedWrite>>
+    getFinishedWriteSequence(clientId: string): Effect.Effect<number>
+    listFinishedWritesAfter(input: { readonly clientId: string; readonly sequence: number }): Effect.Effect<{
+      readonly finishedWrites: ReadonlyArray<FinishedWrite>
+      readonly sequence: number
+    }>
     deleteRowVersionsOlderThan(retention: Duration.Duration): Effect.Effect<void>
   }
 >()("rowcast/SyncStorage") {}

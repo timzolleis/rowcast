@@ -5,7 +5,7 @@ import type { SyncedRow, SyncMessage, SyncRequest } from "../sync-message.ts"
 import { firstSyncVersion } from "../sync-version.ts"
 import type { SyncVersion } from "../sync-version.ts"
 import { SyncStorage } from "./sync-storage.ts"
-import { SyncWake, viewAudienceWakeKey } from "./sync-wake.ts"
+import { clientWakeKey, SyncWake, viewAudienceWakeKey } from "./sync-wake.ts"
 
 export type ViewAudienceReader = {
   readonly view: { readonly name: string }
@@ -155,6 +155,21 @@ export const openSyncStream = <Requirements>(input: {
         ({ viewName, audienceKey }) => !readerPerWakeKey.has(viewAudienceWakeKey({ viewName, audienceKey })),
       )
 
+      const finishedWriteSequence = yield* Ref.make(yield* syncStorage.getFinishedWriteSequence(request.clientId))
+
+      const sendNewlyFinishedWrites = Effect.gen(function* () {
+        const newlyFinished = yield* syncStorage.listFinishedWritesAfter({
+          clientId: request.clientId,
+          sequence: yield* Ref.get(finishedWriteSequence),
+        })
+
+        yield* Ref.set(finishedWriteSequence, newlyFinished.sequence)
+
+        if (newlyFinished.finishedWrites.length === 0) return
+
+        yield* Queue.offer(messages, WritesFinished.make({ writes: newlyFinished.finishedWrites }))
+      })
+
       const finishedWrites = yield* syncStorage.listFinishedWrites({
         clientId: request.clientId,
         writeIds: request.unconfirmedWriteIds,
@@ -170,10 +185,12 @@ export const openSyncStream = <Requirements>(input: {
 
       const followWakes: Effect.Effect<never> = Effect.forever(
         Effect.flatMap(PubSub.take(wakeKeys), (wakeKey) =>
-          Option.match(Option.fromNullishOr(readerPerWakeKey.get(wakeKey)), {
-            onNone: () => Effect.void,
-            onSome: sendReaderChanges,
-          }),
+          wakeKey === clientWakeKey(request.clientId)
+            ? sendNewlyFinishedWrites
+            : Option.match(Option.fromNullishOr(readerPerWakeKey.get(wakeKey)), {
+                onNone: () => Effect.void,
+                onSome: sendReaderChanges,
+              }),
         ),
       )
 

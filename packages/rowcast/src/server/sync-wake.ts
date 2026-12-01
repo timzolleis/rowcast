@@ -4,6 +4,8 @@ import type { Scope } from "effect"
 export const viewAudienceWakeKey = (input: { readonly viewName: string; readonly audienceKey: string }) =>
   `${input.viewName}\u0000${input.audienceKey}`
 
+export const clientWakeKey = (clientId: string) => `client\u0000${clientId}`
+
 export class SyncWake extends Context.Service<
   SyncWake,
   {

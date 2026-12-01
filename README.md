@@ -259,12 +259,13 @@ Built and tested (`packages/rowcast/src`):
 - `AppSync.stream(request)` (step 7): first load in pages, changes after a cursor, removed rows, write confirmations in the frame, watched audiences, refused and dropped audiences.
 - `SyncStorage`, the storage port, and `PgSyncStorage`, its Postgres adapter: versions assigned after commit, write confirmations, leftovers, retention.
 - `SyncWake`, which wakes open streams, with an in-memory layer for one server process.
+- `AppSync.rpc`, and `WriteConfirmationMiddleware` for RPC on both sides, tested end to end in process: a write over RPC is confirmed on the same client's stream, and a write that changes nothing is reported as finished.
+- `AppSync.endpoint(path)` and `WriteConfirmationMiddleware.HttpApi`: they compile into an `HttpApi`, but no request has run through them yet.
 
 Not built:
 
-- `AppSync.rpc`, `AppSync.endpoint` and `WriteConfirmationMiddleware`.
+- The HttpApi path run against a real server, and its client side.
 - `refreshOn` (an eager audience changing while a stream is open) and `Audience.Public`.
-- Finished writes sent while a stream is open (today only when it opens).
 - A minimum interval between reads, shared reads between streams, and a first load forced by an expired cursor.
 - `SyncWake` across several servers (Postgres `LISTEN`/`NOTIFY`).
 - `SyncStorage.layerPg` as a name (today `PgSyncStorage.layer`).
