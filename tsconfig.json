@@ -1,4 +1,11 @@
 {
   "files": [],
-  "references": [{ "path": "packages/rowcast" }]
+  "references": [
+    {
+      "path": "packages/rowcast"
+    },
+    {
+      "path": "examples/notes"
+    }
+  ]
 }

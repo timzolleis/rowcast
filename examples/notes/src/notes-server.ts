@@ -1,0 +1,127 @@
+import { NodeHttpServer } from "@effect/platform-node"
+import { PgliteClient } from "@effect/sql-pglite"
+import { Effect, Layer, Option } from "effect"
+import { HttpRouter } from "effect/http"
+import { RpcSerialization, RpcServer } from "effect/rpc"
+import { SqlClient } from "effect/sql"
+import { createServer } from "node:http"
+import { PgSyncStorage, RowSelection, SyncWake, WriteConfirmationMiddleware } from "rowcast"
+import {
+  AppRpcs,
+  AppSync,
+  CurrentUser,
+  Notes,
+  NoteWritten,
+  OrganizationAudience,
+  SessionMiddleware,
+} from "./notes-app.ts"
+
+const demoUser = CurrentUser.of({ userId: "user_1", organizationIds: ["org_1"] })
+
+const SessionMiddlewareLayer = Layer.succeed(
+  SessionMiddleware,
+  SessionMiddleware.of((handler) => Effect.provideService(handler, CurrentUser, demoUser)),
+)
+
+const OrganizationAudienceLayer = OrganizationAudience.toLayer(
+  Effect.succeed({
+    list: Effect.map(Effect.service(CurrentUser), (currentUser) =>
+      currentUser.organizationIds.map((organizationId) => OrganizationAudience.make({ organizationId })),
+    ),
+    refreshOn: [],
+  }),
+)
+
+const NotesLayer = Notes.toLayer(
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+
+    return {
+      list: ({ audience, selection }) =>
+        RowSelection.$match(selection, {
+          RowsWithIds: ({ ids }) =>
+            ids.length === 0
+              ? Effect.succeed([])
+              : sql<{ readonly noteId: string; readonly title: string }>`
+                  select id as "noteId", title from notes
+                  where organization_id = ${audience.organizationId} and id in ${sql.in(ids)}
+                  order by id`,
+          RowsPage: ({ lastId, limit }) =>
+            sql<{ readonly noteId: string; readonly title: string }>`
+              select id as "noteId", title from notes
+              where organization_id = ${audience.organizationId} and id > ${Option.getOrElse(lastId, () => "")}
+              order by id
+              limit ${limit}`,
+        }).pipe(Effect.orDie),
+      changes: [
+        Notes.changedOn(NoteWritten, (event) => ({
+          audience: OrganizationAudience.make({ organizationId: event.organizationId }),
+          ids: [event.noteId],
+        })),
+      ],
+    }
+  }),
+)
+
+const AppRpcsLayer = AppRpcs.toLayer(
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+
+    return {
+      AddNote: ({ organizationId, noteId, title }) =>
+        sql
+          .withTransaction(
+            Effect.gen(function* () {
+              yield* sql`insert into notes (id, organization_id, title) values (${noteId}, ${organizationId}, ${title})`
+              yield* AppSync.publish(NoteWritten.make({ organizationId, noteId }))
+            }),
+          )
+          .pipe(Effect.orDie),
+      RenameNote: ({ noteId, title }) =>
+        sql
+          .withTransaction(
+            Effect.gen(function* () {
+              const renamedNotes = yield* sql<{ readonly organizationId: string }>`
+                update notes set title = ${title.trim()} where id = ${noteId}
+                returning organization_id as "organizationId"`
+
+              yield* Effect.forEach(renamedNotes, ({ organizationId }) =>
+                AppSync.publish(NoteWritten.make({ organizationId, noteId })),
+              )
+            }),
+          )
+          .pipe(Effect.orDie),
+      AppSync: (request) => AppSync.stream(request),
+    }
+  }),
+)
+
+const createTables = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient
+
+  yield* PgSyncStorage.createTables
+  yield* sql`create table if not exists notes (id text primary key, organization_id text not null, title text not null)`
+}).pipe(Effect.orDie)
+
+const DatabaseLayer = Layer.effectDiscard(createTables).pipe(Layer.provideMerge(PgliteClient.layer()))
+
+export const notesServerLayer = (port: number) =>
+  HttpRouter.serve(RpcServer.layerHttp({ group: AppRpcs, path: "/rpc", protocol: "http" }), {
+    disableLogger: true,
+    disableListenLog: true,
+  }).pipe(
+    Layer.provide(AppRpcsLayer),
+    Layer.provide(
+      Layer.mergeAll(
+        SessionMiddlewareLayer,
+        WriteConfirmationMiddleware.layerRpc,
+        NotesLayer,
+        OrganizationAudienceLayer,
+        RpcSerialization.layerNdjson,
+      ),
+    ),
+    Layer.provide(PgSyncStorage.layer),
+    Layer.provide(SyncWake.layerMemory),
+    Layer.provide(DatabaseLayer),
+    Layer.provide(NodeHttpServer.layer(createServer, { port })),
+  )

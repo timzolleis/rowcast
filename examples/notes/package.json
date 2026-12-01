@@ -1,0 +1,23 @@
+{
+  "name": "rowcast-example-notes",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "server": "node src/server-main.ts",
+    "client": "node src/client-main.ts",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@effect/platform-node": "4.1.7",
+    "@effect/sql-pglite": "4.1.7",
+    "@electric-sql/pglite": "0.5.13",
+    "effect": "4.1.7",
+    "rowcast": "workspace:*"
+  },
+  "devDependencies": {
+    "@effect/vitest": "4.1.7",
+    "@types/node": "^26.6.3",
+    "vitest": "5.0.5"
+  }
+}
