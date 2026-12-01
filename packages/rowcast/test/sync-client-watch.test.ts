@@ -1,5 +1,6 @@
 import { expect, it } from "@effect/vitest"
-import { Effect, Exit, Layer, Queue, Schema, Scope, Stream } from "effect"
+import { Effect, Exit, Layer, Option, Queue, Schema, Scope, Stream } from "effect"
+import { TestClock } from "effect/testing"
 import { Audience } from "../src/audience.ts"
 import { SyncClient } from "../src/client/sync-client.ts"
 import { SyncRowStore } from "../src/client/sync-row-store.ts"
@@ -58,4 +59,36 @@ it.live(
       expect(requestOnceUnwatched.watchedAudienceKeys).toEqual([])
     }).pipe(Effect.scoped),
   20_000,
+)
+
+it.effect("a stream that stayed open without messages is opened again after one second, however often it ends", () =>
+  Effect.gen(function* () {
+    const sentRequests = yield* Queue.unbounded<SyncRequest>()
+    const streamEnds = yield* Queue.unbounded<void>()
+
+    yield* Layer.build(
+      AppSyncClient.layer((request) =>
+        Stream.fromEffectDrain(Queue.offer(sentRequests, request)).pipe(
+          Stream.concat(Stream.never),
+          Stream.interruptWhen(Queue.take(streamEnds)),
+          (messages): Stream.Stream<SyncMessage> => messages,
+        ),
+      ).pipe(Layer.provide(SyncRowStore.layerMemory)),
+    )
+
+    const endIdleStream = Effect.gen(function* () {
+      yield* TestClock.adjust("11 seconds")
+      yield* Queue.offer(streamEnds, undefined)
+      yield* TestClock.adjust("1 second")
+
+      return yield* Queue.poll(sentRequests)
+    })
+
+    yield* TestClock.adjust("1 millis")
+    yield* Queue.take(sentRequests)
+
+    const reopenedRequests = [yield* endIdleStream, yield* endIdleStream, yield* endIdleStream, yield* endIdleStream]
+
+    expect(reopenedRequests.map(Option.isSome)).toEqual([true, true, true, true])
+  }).pipe(Effect.scoped),
 )

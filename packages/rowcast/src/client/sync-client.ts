@@ -1,6 +1,7 @@
 import {
   Context,
   Data,
+  Duration,
   Effect,
   Fiber,
   HashMap,
@@ -29,7 +30,7 @@ import {
   emptyConfirmedRows,
   isSameTabState,
   ownTabState,
-  pairKey,
+  viewAudiencePair,
   requestForState,
   stateAfterMessage,
   watchedKeysInAllTabs,
@@ -118,6 +119,8 @@ const reconnectSchedule = Schedule.jittered(
   Schedule.min([Schedule.exponential(reconnectDelay), Schedule.spaced("30 seconds")]),
 )
 
+const shortestWorkingStream = Duration.seconds(10)
+
 class SyncStreamEndedEarly extends Data.TaggedError("SyncStreamEndedEarly")<{}> {}
 
 const openSyncClient = (input: {
@@ -150,7 +153,7 @@ const openSyncClient = (input: {
         storedViewAudiences.map(
           (stored) =>
             [
-              pairKey(stored),
+              viewAudiencePair(stored),
               { encodedRowPerId: new Map(stored.syncedRows.map(({ id, row }) => [id, row])), cursor: stored.cursor },
             ] as const,
         ),
@@ -167,7 +170,7 @@ const openSyncClient = (input: {
               viewName: rowsFrame.viewName,
               audienceKey: rowsFrame.audienceKey,
               cursor: Option.flatMap(
-                HashMap.get(nextState.confirmedRowsPerPairKey, pairKey(rowsFrame)),
+                HashMap.get(nextState.confirmedRowsPerPairKey, viewAudiencePair(rowsFrame)),
                 (confirmedRows) => confirmedRows.cursor,
               ),
               resets: rowsFrame.resets,
@@ -297,15 +300,18 @@ const openSyncClient = (input: {
 
       yield* Ref.set(connectedKeysRef, watchedAudienceKeys)
 
-      const appliedMessageCount = yield* openStream(
+      const [streamDuration, appliedMessageCount] = yield* openStream(
         requestForState({ clientId, state, watchedAudienceKeys, views }),
       ).pipe(
         Stream.mapEffect(applyMessage),
         Stream.runCount,
         Effect.catchCause((cause) => Effect.as(Effect.logWarning("rowcast: the sync stream ended", cause), 0)),
+        Effect.timed,
       )
 
-      if (appliedMessageCount === 0) return yield* new SyncStreamEndedEarly()
+      const endedEarly = appliedMessageCount === 0 && Duration.isLessThan(streamDuration, shortestWorkingStream)
+
+      if (endedEarly) return yield* new SyncStreamEndedEarly()
     })
 
     const runConnection = Effect.forever(
@@ -361,7 +367,7 @@ const openSyncClient = (input: {
       syncedView: SyncedView<Name, Audience, Row>,
       audience: AudienceClassValue<Audience>,
     ): Stream.Stream<ReadonlyMap<string, Row>, WatchRefused> => {
-      const watchedPairKey = pairKey({ viewName: syncedView.name, audienceKey: audience.key })
+      const watchedPairKey = viewAudiencePair({ viewName: syncedView.name, audienceKey: audience.key })
       const decodeRow = Schema.decodeUnknownEffect(syncedView.row)
       const isViewRow = Schema.is(syncedView.row)
       const decodedRowPerEncodedRow = new WeakMap<object, Row>()

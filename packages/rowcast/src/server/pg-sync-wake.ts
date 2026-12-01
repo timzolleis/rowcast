@@ -7,6 +7,7 @@ const wakeChannel = "rowcast_sync_wake"
 const payloadByteLimit = 7999
 
 const reconnectSchedule = Schedule.min([Schedule.exponential("100 millis"), Schedule.spaced("5 seconds")])
+const firstListenWait = "5 seconds"
 const notifyRetrySchedule = Schedule.exponential("50 millis")
 
 const WakeNotification = Schema.Struct({
@@ -58,7 +59,7 @@ const layer = Layer.effect(
 
     const receive = (notification: PgConnection.Notification) =>
       Option.match(decodeWakeNotification(notification.payload), {
-        onNone: () => Effect.void,
+        onNone: () => Effect.logWarning("rowcast: a wake notification could not be read", notification.payload),
         onSome: (wakeNotification) =>
           wakeNotification.senderId === senderId
             ? Effect.void
@@ -83,7 +84,7 @@ const layer = Layer.effect(
       ),
     )
 
-    yield* Deferred.await(listening)
+    yield* Effect.timeoutOption(Deferred.await(listening), firstListenWait)
 
     const notifyOtherServers = (wakeKeys: ReadonlyArray<SyncWakeKey>) =>
       Effect.forEach(wakePayloads(senderId, wakeKeys), (payload) => pgClient.notify(wakeChannel, payload), {

@@ -193,7 +193,8 @@ import { PgSyncWake } from "rowcast/sql-pg"
 const SyncStorageLayer = PgSyncStorage.layer.pipe(Layer.provide(PgSyncWake.layer), Layer.provide(PgClientLayer))
 ```
 
-- Each process holds one `LISTEN` connection. The layer is ready once it listens.
+- Each process holds one `LISTEN` connection. The layer is ready once it listens, or after 5 seconds without Postgres; it keeps trying, and wakes every open stream when it connects.
+- A `NOTIFY` that fails three times is logged and dropped: streams on other servers then show that change with the next change to the same view and audience, or after a reconnect.
 - If that connection drops, it reconnects, then every open stream reads again, since wakes sent meanwhile are lost.
 
 Run its upkeep in one process:
@@ -263,7 +264,7 @@ import { layerIndexedDbSyncRowStore } from "rowcast/indexed-db"
 const SyncRowStoreLayer = layerIndexedDbSyncRowStore("app-sync")
 ```
 
-The IndexedDB store has its own entry, `rowcast/indexed-db`, and is built on the IndexedDB modules of `@effect/platform-browser`: install that package in the browser app. A server needs neither. A database written by an earlier version of the store is upgraded when it opens: its rows and cursors stay, and the client claims a new client id.
+The IndexedDB store has its own entry, `rowcast/indexed-db`, and is built on the IndexedDB modules of `@effect/platform-browser`: install that package in the browser app. A server needs neither. A database written by an earlier version of the store is upgraded when it opens: its rows, cursors and client id stay.
 
 `SyncRowStore.layerMemory` keeps them for the life of the page. `SyncRowStore` is a port: implement it for another store.
 
@@ -388,7 +389,7 @@ Built and tested (`packages/rowcast/src`):
 - `AppSync.endpoint(path)`, `AppSync.handleEndpoint`, `WriteConfirmationMiddleware.HttpApi` on both sides and `SyncClient.layerHttpApi`, tested over real HTTP with SSE: an action shows its optimistic row, then the server's row.
 - `syncClient.watchChanges`, `@rowcast/tanstack-db` (`syncedCollectionOptions`, `syncedAction`) and `@rowcast/effect-ui` (`SyncedQuery.Service`), each tested in Node against a client fed with hand-made frames: first load, later changes, an optimistic row, a refused audience.
 - Two browser examples on the terminal example's server, `examples/notes-tanstack-db` (React, TanStack DB) and `examples/notes-effect-ui`. Each has a Playwright check (`test:browser`, Chromium only, not part of `pnpm test`) with two tabs: a note added in one tab shows in the other, a rename too, a reload shows the rows from IndexedDB with the network blocked, one tab holds the stream, and the other takes over when it closes.
-- Reconnects: a stream that ends is opened again after 1 second; while it keeps ending before its first message, the delay doubles up to 30 seconds.
+- Reconnects: a stream that ends is opened again after 1 second; while it keeps ending within 10 seconds and without a message, the delay doubles up to 30 seconds.
 - Compile errors, each with a test: an RPC group or an `HttpApi` that lacks the sync stream, or has a write without the write confirmation middleware, is refused by `layerRpc` and `layerHttpApi`.
 
 Not built:

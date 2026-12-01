@@ -47,8 +47,23 @@ const syncRowStoreSchema = IndexedDbDatabase.make(
     }),
 ).add(IndexedDbVersion.make(clientTable, viewAudienceTable, syncedRowTable), (legacyQuery, clientQuery) =>
   Effect.gen(function* () {
+    const legacyClientId = yield* Effect.callback<Option.Option<string>>((resume) => {
+      const clientIdRequest = legacyQuery.transaction.objectStore("meta").get("clientId")
+
+      clientIdRequest.addEventListener("success", () =>
+        resume(Effect.succeed(Schema.decodeUnknownOption(Schema.String)(clientIdRequest.result))),
+      )
+
+      clientIdRequest.addEventListener("error", () => resume(Effect.succeed(Option.none())))
+    })
+
     yield* legacyQuery.deleteObjectStore("meta")
     yield* clientQuery.createObjectStore("client")
+
+    yield* Option.match(legacyClientId, {
+      onNone: () => Effect.void,
+      onSome: (clientId) => clientQuery.from("client").insert({ clientId }),
+    })
   }),
 )
 

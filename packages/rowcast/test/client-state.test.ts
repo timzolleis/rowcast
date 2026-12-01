@@ -1,6 +1,6 @@
 import { expect, it } from "@effect/vitest"
 import { HashMap, Option } from "effect"
-import { emptyClientState, pairKey, requestForState, stateAfterMessage } from "../src/client/client-state.ts"
+import { emptyClientState, viewAudiencePair, requestForState, stateAfterMessage } from "../src/client/client-state.ts"
 import type { ClientState, ClientView } from "../src/client/client-state.ts"
 import { RowsFrame, SyncedRow, WritesFinished } from "../src/sync-message.ts"
 import { SyncVersion } from "../src/sync-version.ts"
@@ -17,8 +17,8 @@ const storedRows = (cursor: number) => ({ encodedRowPerId: new Map(), cursor: Op
 const movingDocumentState: ClientState = {
   ...emptyClientState,
   confirmedRowsPerPairKey: HashMap.make(
-    [pairKey(documentsInBatch("stored")), storedRows(4)],
-    [pairKey(documentsInBatch("watched")), storedRows(7)],
+    [viewAudiencePair(documentsInBatch("stored")), storedRows(4)],
+    [viewAudiencePair(documentsInBatch("watched")), storedRows(7)],
   ),
   watchedAudienceKeys: ["Batch:watched"],
   pendingWrites: [

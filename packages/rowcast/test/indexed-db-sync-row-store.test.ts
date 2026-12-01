@@ -177,7 +177,7 @@ const createLegacyDatabase = (databaseName: string) =>
     })
   })
 
-it.effect("a database written by the first store shape is upgraded: its rows stay, its client id is claimed anew", () =>
+it.effect("a database written by the first store shape is upgraded: its rows and its client id stay", () =>
   Effect.gen(function* () {
     yield* createLegacyDatabase("legacy")
 
@@ -187,7 +187,7 @@ it.effect("a database written by the first store shape is upgraded: its rows sta
         const syncRowStore = yield* SyncRowStore
 
         expect(yield* storedTitles).toEqual([{ ...notesInOrganizationOne, cursor: 3, ids: ["note_1"] }])
-        expect(yield* syncRowStore.claimClientId("client_new")).toBe("client_new")
+        expect(yield* syncRowStore.claimClientId("client_new")).toBe("client_legacy")
       }),
     )
   }),

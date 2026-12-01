@@ -51,7 +51,7 @@ export const emptyClientState: ClientState = {
 
 export const emptyConfirmedRows: ConfirmedRows = { encodedRowPerId: new Map(), cursor: Option.none() }
 
-export const pairKey = (input: ViewAudiencePair): ViewAudiencePair => ({
+export const viewAudiencePair = (input: ViewAudiencePair): ViewAudiencePair => ({
   viewName: input.viewName,
   audienceKey: input.audienceKey,
 })
@@ -108,7 +108,7 @@ export const stateAfterMessage = (input: {
   const nextState = Match.value(input.message).pipe(
     Match.tagsExhaustive({
       RowsFrame: (rowsFrame) => {
-        const framePairKey = pairKey(rowsFrame)
+        const framePairKey = viewAudiencePair(rowsFrame)
 
         const confirmedRows = Option.getOrElse(
           HashMap.get(state.confirmedRowsPerPairKey, framePairKey),
@@ -141,7 +141,7 @@ export const stateAfterMessage = (input: {
       },
       AudienceDropped: (audienceDropped) => ({
         ...state,
-        confirmedRowsPerPairKey: HashMap.remove(state.confirmedRowsPerPairKey, pairKey(audienceDropped)),
+        confirmedRowsPerPairKey: HashMap.remove(state.confirmedRowsPerPairKey, viewAudiencePair(audienceDropped)),
       }),
       AudienceRefused: (audienceRefused) => ({
         ...state,
@@ -154,7 +154,10 @@ export const stateAfterMessage = (input: {
 
           return finishedWrite === undefined
             ? pendingWrite
-            : { ...pendingWrite, touchedPairKeys: Option.some(finishedWrite.changedViewAudiences.map(pairKey)) }
+            : {
+                ...pendingWrite,
+                touchedPairKeys: Option.some(finishedWrite.changedViewAudiences.map(viewAudiencePair)),
+              }
         }),
       }),
     }),
