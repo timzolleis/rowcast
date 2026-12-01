@@ -17,6 +17,7 @@
     "@types/node": "^26.6.3",
     "@types/pg": "^8.11.10",
     "effect": "4.1.7",
+    "fake-indexeddb": "6.2.8",
     "pg": "8.23.1",
     "vitest": "5.0.5"
   },

@@ -6,6 +6,7 @@ import { CurrentClientWrite } from "../current-client-write.ts"
 import type { SyncMessage, SyncRequest } from "../sync-message.ts"
 import type { SyncVersion } from "../sync-version.ts"
 import type { SyncedView } from "../synced-view.ts"
+import { SyncRowStore } from "./sync-row-store.ts"
 import { layerRpcClient } from "../write-confirmation-middleware.ts"
 import type { WriteConfirmationRpc } from "../write-confirmation-middleware.ts"
 
@@ -197,14 +198,57 @@ export interface SyncClientService {
 const reconnectDelay = "1 second"
 
 const openSyncClient = (input: {
-  readonly clientId: string
   readonly views: ReadonlyArray<ClientView>
   readonly openStream: (request: SyncRequest) => Stream.Stream<SyncMessage>
 }) =>
   Effect.gen(function* () {
-    const { clientId, views, openStream } = input
-    const stateRef = yield* SubscriptionRef.make(emptyClientState)
-    const writeCountRef = yield* SubscriptionRef.make(0)
+    const { views, openStream } = input
+    const syncRowStore = yield* SyncRowStore
+
+    const clientId = yield* Effect.flatMap(syncRowStore.loadClientId, (storedClientId) =>
+      Option.match(storedClientId, {
+        onSome: (stored) => Effect.succeed(stored),
+        onNone: () =>
+          Effect.tap(
+            Effect.sync(() => crypto.randomUUID()),
+            (createdClientId) => syncRowStore.saveClientId(createdClientId),
+          ),
+      }),
+    )
+
+    const storedViewAudiences = yield* syncRowStore.loadViewAudiences
+
+    const stateRef = yield* SubscriptionRef.make<ClientState>({
+      ...emptyClientState,
+      confirmedRowsPerPairKey: new Map(
+        storedViewAudiences.map((stored) => [
+          pairKey(stored),
+          { encodedRowPerId: new Map(stored.syncedRows.map(({ id, row }) => [id, row])), cursor: stored.cursor },
+        ]),
+      ),
+    })
+
+    const applyMessage = (message: SyncMessage) =>
+      Effect.gen(function* () {
+        const nextState = stateAfterMessage(yield* SubscriptionRef.get(stateRef), message)
+
+        yield* Match.value(message).pipe(
+          Match.tag("RowsFrame", (rowsFrame) =>
+            syncRowStore.saveRowsChange({
+              viewName: rowsFrame.viewName,
+              audienceKey: rowsFrame.audienceKey,
+              cursor: nextState.confirmedRowsPerPairKey.get(pairKey(rowsFrame))?.cursor ?? Option.none(),
+              resets: rowsFrame.resets,
+              changed: rowsFrame.changed,
+              removedIds: rowsFrame.removedIds,
+            }),
+          ),
+          Match.tag("AudienceDropped", (audienceDropped) => syncRowStore.deleteViewAudience(audienceDropped)),
+          Match.orElse(() => Effect.void),
+        )
+
+        yield* SubscriptionRef.update(stateRef, (current) => stateAfterMessage(current, message))
+      })
 
     const watchedKeys = (state: ClientState) => [...state.watchCountPerAudienceKey.keys()].toSorted()
 
@@ -215,7 +259,7 @@ const openSyncClient = (input: {
 
           yield* Stream.runForEach(
             openStream(requestForState({ clientId, state, watchedAudienceKeys, views })),
-            (message) => SubscriptionRef.update(stateRef, (current) => stateAfterMessage(current, message)),
+            applyMessage,
           )
 
           yield* Effect.sleep(reconnectDelay)
@@ -326,8 +370,7 @@ const openSyncClient = (input: {
         ) =>
         (input: Input) =>
           Effect.gen(function* () {
-            const writeCount = yield* SubscriptionRef.updateAndGet(writeCountRef, (count) => count + 1)
-            const writeId = `${clientId}:${writeCount}`
+            const writeId = yield* Effect.sync(() => crypto.randomUUID())
             const rowEdits: Array<RowsEdit<Row>> = []
 
             definition.optimistic(input, {
@@ -426,14 +469,13 @@ const Service =
 
     const layer = <StreamError, StreamRequires>(
       openStream: (request: SyncRequest) => Stream.Stream<SyncMessage, StreamError, StreamRequires>,
-    ): Layer.Layer<Self, never, StreamRequires> =>
+    ): Layer.Layer<Self, never, StreamRequires | SyncRowStore> =>
       Layer.effect(
         clientService,
         Effect.gen(function* () {
           const context = yield* Effect.context<StreamRequires>()
 
           return yield* openSyncClient({
-            clientId: crypto.randomUUID(),
             views: definition.sync.views,
             openStream: (request) =>
               openStream(request).pipe(

@@ -1,0 +1,139 @@
+import "fake-indexeddb/auto"
+import { expect, it } from "@effect/vitest"
+import { Effect, Option } from "effect"
+import { layerIndexedDb } from "../src/client/indexed-db-sync-row-store.ts"
+import { SyncRowStore } from "../src/client/sync-row-store.ts"
+import { SyncedRow } from "../src/sync-message.ts"
+import { SyncVersion } from "../src/sync-version.ts"
+
+const notesInOrganizationOne = { viewName: "Notes", audienceKey: "Organization:org_1" }
+
+const noteRow = (noteId: string, title: string) => SyncedRow.make({ id: noteId, row: { noteId, title } })
+
+const inDatabase = <Success, TestError>(databaseName: string, test: Effect.Effect<Success, TestError, SyncRowStore>) =>
+  test.pipe(Effect.provide(layerIndexedDb(databaseName)))
+
+const storedTitles = Effect.gen(function* () {
+  const syncRowStore = yield* SyncRowStore
+  const viewAudiences = yield* syncRowStore.loadViewAudiences
+
+  return viewAudiences.map((stored) => ({
+    viewName: stored.viewName,
+    audienceKey: stored.audienceKey,
+    cursor: Option.getOrNull(stored.cursor),
+    ids: stored.syncedRows.map(({ id }) => id).toSorted(),
+  }))
+})
+
+const saveNotes = (rowsChange: {
+  readonly cursor: number
+  readonly resets?: boolean
+  readonly changed?: ReadonlyArray<SyncedRow>
+  readonly removedIds?: ReadonlyArray<string>
+}) =>
+  Effect.flatMap(Effect.service(SyncRowStore), (syncRowStore) =>
+    syncRowStore.saveRowsChange({
+      ...notesInOrganizationOne,
+      cursor: Option.some(SyncVersion.make(rowsChange.cursor)),
+      resets: rowsChange.resets ?? false,
+      changed: rowsChange.changed ?? [],
+      removedIds: rowsChange.removedIds ?? [],
+    }),
+  )
+
+it.effect("saved rows and their cursor are there when the database is opened again", () =>
+  Effect.gen(function* () {
+    yield* inDatabase(
+      "reopened",
+      saveNotes({ cursor: 3, changed: [noteRow("note_1", "One"), noteRow("note_2", "Two")] }),
+    )
+
+    const stored = yield* inDatabase(
+      "reopened",
+      Effect.flatMap(Effect.service(SyncRowStore), (store) => store.loadViewAudiences),
+    )
+
+    expect(stored).toEqual([
+      {
+        ...notesInOrganizationOne,
+        cursor: Option.some(3),
+        syncedRows: [noteRow("note_1", "One"), noteRow("note_2", "Two")],
+      },
+    ])
+  }),
+)
+
+it.effect("a change replaces changed rows, deletes removed ones and moves the cursor", () =>
+  inDatabase(
+    "changed",
+    Effect.gen(function* () {
+      yield* saveNotes({ cursor: 3, changed: [noteRow("note_1", "One"), noteRow("note_2", "Two")] })
+      yield* saveNotes({ cursor: 5, changed: [noteRow("note_3", "Three")], removedIds: ["note_1"] })
+
+      expect(yield* storedTitles).toEqual([{ ...notesInOrganizationOne, cursor: 5, ids: ["note_2", "note_3"] }])
+    }),
+  ),
+)
+
+it.effect("a change that resets drops the rows stored before it, in that view and audience only", () =>
+  inDatabase(
+    "reset",
+    Effect.gen(function* () {
+      const syncRowStore = yield* SyncRowStore
+
+      yield* saveNotes({ cursor: 3, changed: [noteRow("note_1", "One")] })
+
+      yield* syncRowStore.saveRowsChange({
+        viewName: "Notes",
+        audienceKey: "Organization:org_2",
+        cursor: Option.none(),
+        resets: false,
+        changed: [noteRow("note_9", "Nine")],
+        removedIds: [],
+      })
+
+      yield* saveNotes({ cursor: 7, resets: true, changed: [noteRow("note_2", "Two")] })
+
+      expect(yield* storedTitles).toEqual([
+        { ...notesInOrganizationOne, cursor: 7, ids: ["note_2"] },
+        { viewName: "Notes", audienceKey: "Organization:org_2", cursor: null, ids: ["note_9"] },
+      ])
+    }),
+  ),
+)
+
+it.effect("a deleted view and audience leaves no rows behind", () =>
+  inDatabase(
+    "deleted",
+    Effect.gen(function* () {
+      const syncRowStore = yield* SyncRowStore
+
+      yield* saveNotes({ cursor: 3, changed: [noteRow("note_1", "One")] })
+      yield* syncRowStore.deleteViewAudience(notesInOrganizationOne)
+      yield* saveNotes({ cursor: 4, changed: [noteRow("note_2", "Two")] })
+
+      expect(yield* storedTitles).toEqual([{ ...notesInOrganizationOne, cursor: 4, ids: ["note_2"] }])
+    }),
+  ),
+)
+
+it.effect("the client id is none until saved, then stays", () =>
+  Effect.gen(function* () {
+    const firstLoad = yield* inDatabase(
+      "client-id",
+      Effect.flatMap(Effect.service(SyncRowStore), (store) => store.loadClientId),
+    )
+
+    yield* inDatabase(
+      "client-id",
+      Effect.flatMap(Effect.service(SyncRowStore), (store) => store.saveClientId("client_1")),
+    )
+
+    const secondLoad = yield* inDatabase(
+      "client-id",
+      Effect.flatMap(Effect.service(SyncRowStore), (store) => store.loadClientId),
+    )
+
+    expect([firstLoad, secondLoad]).toEqual([Option.none(), Option.some("client_1")])
+  }),
+)

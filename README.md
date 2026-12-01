@@ -219,6 +219,14 @@ const AppRpcClientLayer = Layer.effect(AppRpcClient, RpcClient.make(AppRpcs)).pi
 
 - `layer(openStream)` takes any function from a request to a stream of messages, for another transport or for tests.
 
+Give it a place to keep rows, so a reload shows them at once and only asks for what changed since:
+
+```ts
+const SyncRowStoreLayer = layerIndexedDbSyncRowStore("app-sync")
+```
+
+`SyncRowStore.layerMemory` keeps them for the life of the page. `SyncRowStore` is a port: implement it for another store.
+
 ### 2. Watch rows
 
 ```ts
@@ -267,6 +275,7 @@ Built and tested (`packages/rowcast/src`):
 - `SyncWake`, which wakes open streams, with an in-memory layer for one server process.
 - `AppSync.rpc`, and `WriteConfirmationMiddleware` for RPC on both sides, tested end to end in process: a write over RPC is confirmed on the same client's stream, and a write that changes nothing is reported as finished.
 - `SyncClient.Service`, with `watch` and `action` (client steps 1 to 3), tested against the server over an in-process RPC client: rows follow writes, an optimistic row shows at once and gives way to the server's row, a failed send removes it, a write that changes nothing removes it, watching an on-demand audience loads it, a refused audience fails the watch.
+- `SyncRowStore`, the client's row store port, with a memory layer and an IndexedDB layer: a client that starts again shows the stored rows, keeps its client id and asks for changes after its cursor. The IndexedDB layer is tested against `fake-indexeddb`, not in a browser.
 - The whole path over real HTTP: `examples/notes` has a test with two clients against one server.
 - `AppSync.endpoint(path)` and `WriteConfirmationMiddleware.HttpApi`: they compile into an `HttpApi`, but no request has run through them yet.
 
@@ -276,7 +285,7 @@ Not built:
 - `refreshOn` (an eager audience changing while a stream is open) and `Audience.Public`.
 - A minimum interval between reads, shared reads between streams, and a first load forced by an expired cursor.
 - `SyncWake` across several servers (Postgres `LISTEN`/`NOTIFY`).
-- On the client: `layerHttpApi`, `SyncRowStore` (rows live in memory only), `SyncLeader`, batching of restarts, a growing reconnect delay, and the UI adapters.
+- On the client: `layerHttpApi`, `SyncLeader` (two tabs open two streams and overwrite one store), pending writes kept across a reload, batching of restarts, a growing reconnect delay, and the UI adapters.
 - A browser demo. `examples/notes` is a terminal demo: one server, any number of clients, Effect RPC over plain HTTP.
 
 Not designed:

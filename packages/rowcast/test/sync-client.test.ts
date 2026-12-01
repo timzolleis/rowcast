@@ -1,11 +1,13 @@
 import { PgliteClient } from "@effect/sql-pglite"
 import { expect, it } from "@effect/vitest"
-import { Context, Data, Effect, Layer, Queue, Ref, Schema, Stream } from "effect"
+import { Context, Data, Effect, Layer, Option, Queue, Ref, Schema, Stream } from "effect"
 import type { Scope } from "effect"
 import { Rpc, RpcGroup, RpcMiddleware, RpcTest } from "effect/rpc"
 import { SyncClient } from "../src/client/sync-client.ts"
+import { SyncRowStore } from "../src/client/sync-row-store.ts"
 import { PgSyncStorage } from "../src/server/pg-sync-storage.ts"
 import { SyncWake } from "../src/server/sync-wake.ts"
+import type { SyncRequest } from "../src/sync-message.ts"
 import { WriteConfirmationMiddleware } from "../src/write-confirmation-middleware.ts"
 import {
   AppStore,
@@ -95,7 +97,7 @@ const TestLayer = AppSyncClientLayer.pipe(
     ),
   ),
   Layer.provideMerge(PgSyncStorage.layer),
-  Layer.provideMerge(Layer.mergeAll(SyncWake.layerMemory, AppStore.layer)),
+  Layer.provideMerge(Layer.mergeAll(SyncWake.layerMemory, AppStore.layer, SyncRowStore.layerMemory)),
   Layer.provideMerge(Layer.effectDiscard(PgSyncStorage.createTables).pipe(Layer.provideMerge(PgliteClient.layer()))),
 )
 
@@ -256,6 +258,43 @@ clientTest(
     const watchError = yield* Effect.flip(takeUntil(documentStates, () => false))
 
     expect(watchError).toMatchObject({ audienceKey: "Batch:batch_2" })
+  }),
+)
+
+clientTest(
+  "a client that starts again shows the stored rows and asks for changes after its cursor",
+  Effect.gen(function* () {
+    const syncClient = yield* AppSyncClient
+    const rpcClient = yield* AppRpcClient
+    const noteStates = yield* collectRowStates(syncClient.watch(Notes, organizationOne))
+
+    yield* rpcClient.RenameNote({ noteId: "note_1", title: "One" })
+    yield* takeUntil(noteStates, hasTitles("One"))
+
+    const sentRequests = yield* Queue.unbounded<SyncRequest>()
+
+    const restartedLayer = AppSyncClient.layer((request) =>
+      Stream.unwrap(Effect.as(Queue.offer(sentRequests, request), Stream.never)),
+    )
+
+    const restarted = yield* Effect.gen(function* () {
+      const restartedClient = yield* AppSyncClient
+      const shownNotes = yield* Stream.runHead(restartedClient.watch(Notes, organizationOne))
+
+      return {
+        clientId: restartedClient.clientId,
+        shownNotes: Option.getOrThrow(shownNotes),
+        sentRequest: yield* Queue.take(sentRequests),
+      }
+    }).pipe(Effect.provide(Layer.fresh(restartedLayer)))
+
+    const { sentRequest } = restarted
+
+    expect(restarted.shownNotes).toEqual([{ noteId: "note_1", title: "One" }])
+    expect(restarted.clientId).toBe(syncClient.clientId)
+    expect(sentRequest.clientId).toBe(syncClient.clientId)
+    expect(sentRequest.cursors).toMatchObject([{ viewName: "Notes", audienceKey: "Organization:org_1" }])
+    expect(sentRequest.cursors[0]?.cursor).toBeGreaterThan(0)
   }),
 )
 
