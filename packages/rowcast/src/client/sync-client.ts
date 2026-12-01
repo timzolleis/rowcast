@@ -1,9 +1,15 @@
 import { Context, Data, Effect, Fiber, Layer, Match, Option, Schema, Stream, SubscriptionRef } from "effect"
+import { RpcClient } from "effect/rpc"
+import type { Rpc, RpcClientError, RpcGroup } from "effect/rpc"
 import type { AnyAudienceClass, AudienceClassValue, SyncMode } from "../audience.ts"
 import { CurrentClientWrite } from "../current-client-write.ts"
 import type { SyncMessage, SyncRequest } from "../sync-message.ts"
 import type { SyncVersion } from "../sync-version.ts"
 import type { SyncedView } from "../synced-view.ts"
+import { layerRpcClient } from "../write-confirmation-middleware.ts"
+import type { WriteConfirmationRpc } from "../write-confirmation-middleware.ts"
+
+export class SyncRpcMissing extends Data.TaggedError("SyncRpcMissing")<{ readonly syncName: string }> {}
 
 export class WatchRefused extends Data.TaggedError("WatchRefused")<{ readonly audienceKey: string }> {}
 
@@ -388,34 +394,68 @@ const openSyncClient = (input: {
     return service
   })
 
+type RpcTagsWithoutWriteConfirmation<Rpcs> = Rpcs extends Rpc.Any
+  ? [WriteConfirmationRpc] extends [Rpc.Middleware<Rpcs>]
+    ? never
+    : Rpc.Tag<Rpcs>
+  : never
+
+export type SyncRpcGroupCheck<Rpcs extends Rpc.Any, SyncName extends string> = [
+  RpcTagsWithoutWriteConfirmation<Rpcs>,
+] extends [never]
+  ? [SyncName] extends [Rpc.Tag<Rpcs>]
+    ? unknown
+    : { readonly "This group has no sync RPC. Add it with": `RpcGroup.make(..., ${SyncName}.rpc)` }
+  : {
+      readonly "Add .middleware(WriteConfirmationMiddleware.Rpc) to this group. These RPCs lack it": RpcTagsWithoutWriteConfirmation<Rpcs>
+    }
+
 const Service =
   <Self>() =>
-  <const Id extends string>(
+  <const Id extends string, const SyncName extends string>(
     id: Id,
-    definition: { readonly sync: { readonly name: string; readonly views: ReadonlyArray<ClientView> } },
+    definition: { readonly sync: { readonly name: SyncName; readonly views: ReadonlyArray<ClientView> } },
   ) => {
     const clientService = Context.Service<Self, SyncClientService>()(id)
 
-    return Object.assign(clientService, {
-      layer: <StreamError, StreamRequires>(
-        openStream: (request: SyncRequest) => Stream.Stream<SyncMessage, StreamError, StreamRequires>,
-      ): Layer.Layer<Self, never, StreamRequires> =>
-        Layer.effect(
-          clientService,
-          Effect.gen(function* () {
-            const context = yield* Effect.context<StreamRequires>()
+    const hasSyncRpc = <Client extends {}>(
+      rpcClient: Client,
+    ): rpcClient is Client &
+      Record<SyncName, (request: SyncRequest) => Stream.Stream<SyncMessage, RpcClientError.RpcClientError>> =>
+      definition.sync.name in rpcClient
 
-            return yield* openSyncClient({
-              clientId: crypto.randomUUID(),
-              views: definition.sync.views,
-              openStream: (request) =>
-                openStream(request).pipe(
-                  Stream.provideContext(context),
-                  Stream.catchCause(() => Stream.empty),
-                ),
-            })
+    const layer = <StreamError, StreamRequires>(
+      openStream: (request: SyncRequest) => Stream.Stream<SyncMessage, StreamError, StreamRequires>,
+    ): Layer.Layer<Self, never, StreamRequires> =>
+      Layer.effect(
+        clientService,
+        Effect.gen(function* () {
+          const context = yield* Effect.context<StreamRequires>()
+
+          return yield* openSyncClient({
+            clientId: crypto.randomUUID(),
+            views: definition.sync.views,
+            openStream: (request) =>
+              openStream(request).pipe(
+                Stream.provideContext(context),
+                Stream.catchCause(() => Stream.empty),
+              ),
+          })
+        }),
+      )
+
+    return Object.assign(clientService, {
+      layer,
+      layerRpc: <Rpcs extends Rpc.Any>(group: RpcGroup.RpcGroup<Rpcs> & SyncRpcGroupCheck<Rpcs, SyncName>) =>
+        Layer.unwrap(
+          Effect.gen(function* () {
+            const rpcClient = yield* RpcClient.make(group)
+
+            if (!hasSyncRpc(rpcClient)) return yield* Effect.die(new SyncRpcMissing({ syncName: definition.sync.name }))
+
+            return layer((request) => rpcClient[definition.sync.name](request))
           }),
-        ),
+        ).pipe(Layer.provide(layerRpcClient)),
     })
   }
 

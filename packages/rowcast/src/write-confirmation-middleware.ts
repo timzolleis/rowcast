@@ -41,7 +41,7 @@ const layerRpc = Layer.effect(
   }),
 )
 
-const layerRpcClient = RpcMiddleware.layerClient(WriteConfirmationRpc, ({ request, next }) =>
+export const layerRpcClient = RpcMiddleware.layerClient(WriteConfirmationRpc, ({ request, next }) =>
   Effect.flatMap(Effect.service(CurrentClientWrite), (currentClientWrite) =>
     Option.match(currentClientWrite, {
       onNone: () => next(request),

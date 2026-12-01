@@ -13,17 +13,16 @@ export class AppRpcClient extends Context.Service<AppRpcClient, Effect.Success<t
 
 export class AppSyncClient extends SyncClient.Service<AppSyncClient>()("notes/AppSyncClient", { sync: AppSync }) {}
 
-export const notesClientLayer = (serverUrl: string) =>
-  Layer.unwrap(
-    Effect.map(Effect.service(AppRpcClient), (rpcClient) =>
-      AppSyncClient.layer((request) => rpcClient.AppSync(request)),
-    ),
-  ).pipe(
-    Layer.provideMerge(Layer.effect(AppRpcClient, makeAppRpcClient)),
-    Layer.provide(WriteConfirmationMiddleware.layerRpcClient),
-    Layer.provide(RpcClient.layerProtocolHttp({ url: `${serverUrl}/rpc` })),
+const RpcProtocolLayer = (serverUrl: string) =>
+  RpcClient.layerProtocolHttp({ url: `${serverUrl}/rpc` }).pipe(
     Layer.provide(Layer.mergeAll(RpcSerialization.layerNdjson, FetchHttpClient.layer)),
   )
+
+export const notesClientLayer = (serverUrl: string) =>
+  Layer.mergeAll(
+    AppSyncClient.layerRpc(AppRpcs),
+    Layer.effect(AppRpcClient, makeAppRpcClient).pipe(Layer.provide(WriteConfirmationMiddleware.layerRpcClient)),
+  ).pipe(Layer.provide(RpcProtocolLayer(serverUrl)))
 
 export const addNote = Effect.gen(function* () {
   const syncClient = yield* AppSyncClient

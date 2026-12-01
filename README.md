@@ -176,10 +176,10 @@ const NotesGroupLayer = handlers.pipe(Layer.provide(WriteConfirmationMiddleware.
 Give it storage, once:
 
 ```ts
-const SyncStorageLayer = SyncStorage.layerPg
+const SyncStorageLayer = PgSyncStorage.layer.pipe(Layer.provide(SyncWake.layerMemory))
 ```
 
-It uses your `SqlClient`, so it joins your transactions.
+It uses your `SqlClient`, so it joins your transactions. `PgSyncStorage.createTables` creates its tables. `SyncWake` tells open streams that something changed; the memory layer is for one server process.
 
 Then hand it your events where you already append them, once:
 
@@ -204,14 +204,20 @@ export class AppSyncClient extends SyncClient.Service<AppSyncClient>()("AppSyncC
   sync: AppSync,
 }) {}
 
-const AppSyncClientLayer = AppSyncClient.layerRpc(AppRpcs).pipe(
-  Layer.provide(SyncRowStore.layerIndexedDb),
-  Layer.provide(SyncLeader.layerWebLocks),
+const AppSyncClientLayer = AppSyncClient.layerRpc(AppRpcs)
+```
+
+`layerRpc` needs the RPC protocol you already provide to your own RPC client. It does not compile unless the group contains `AppSync.rpc` and every RPC in it has `WriteConfirmationMiddleware.Rpc`.
+
+Your own RPC client, the one your actions send with, needs the client half of that middleware. Effect refuses to build it without:
+
+```ts
+const AppRpcClientLayer = Layer.effect(AppRpcClient, RpcClient.make(AppRpcs)).pipe(
+  Layer.provide(WriteConfirmationMiddleware.layerRpcClient),
 )
 ```
 
-- `layerHttpApi(AppApi)` for HttpApi.
-- `layer(AppSync.stream)` for tests without a network.
+- `layer(openStream)` takes any function from a request to a stream of messages, for another transport or for tests.
 
 ### 2. Watch rows
 
@@ -270,8 +276,7 @@ Not built:
 - `refreshOn` (an eager audience changing while a stream is open) and `Audience.Public`.
 - A minimum interval between reads, shared reads between streams, and a first load forced by an expired cursor.
 - `SyncWake` across several servers (Postgres `LISTEN`/`NOTIFY`).
-- `SyncStorage.layerPg` as a name (today `PgSyncStorage.layer`).
-- On the client: `layerRpc` and `layerHttpApi` (today `AppSyncClient.layer(openStream)` takes the stream function), `SyncRowStore` (rows live in memory only), `SyncLeader`, batching of restarts, a growing reconnect delay, and the UI adapters.
+- On the client: `layerHttpApi`, `SyncRowStore` (rows live in memory only), `SyncLeader`, batching of restarts, a growing reconnect delay, and the UI adapters.
 - A browser demo. `examples/notes` is a terminal demo: one server, any number of clients, Effect RPC over plain HTTP.
 
 Not designed:

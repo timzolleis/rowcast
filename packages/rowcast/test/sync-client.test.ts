@@ -258,3 +258,17 @@ clientTest(
     expect(watchError).toMatchObject({ audienceKey: "Batch:batch_2" })
   }),
 )
+
+it("a group without the write confirmation middleware is refused by the compiler", () => {
+  const UnconfirmedRpcs = RpcGroup.make(RenameNote, AppSync.rpc).middleware(SessionRpc)
+
+  // @ts-expect-error the group lacks .middleware(WriteConfirmationMiddleware.Rpc)
+  expect(AppSyncClient.layerRpc(UnconfirmedRpcs)).toBeDefined()
+})
+
+it("a group without the sync RPC is refused by the compiler", () => {
+  const RpcsWithoutSync = RpcGroup.make(RenameNote).middleware(WriteConfirmationMiddleware.Rpc)
+
+  // @ts-expect-error the group lacks AppSync.rpc
+  expect(AppSyncClient.layerRpc(RpcsWithoutSync)).toBeDefined()
+})
