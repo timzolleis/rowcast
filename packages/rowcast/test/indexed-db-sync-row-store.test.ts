@@ -117,23 +117,29 @@ it.effect("a deleted view and audience leaves no rows behind", () =>
   ),
 )
 
-it.effect("the client id is none until saved, then stays", () =>
+it.effect("the first claimed client id stays, whoever claims next", () =>
   Effect.gen(function* () {
-    const firstLoad = yield* inDatabase(
-      "client-id",
-      Effect.flatMap(Effect.service(SyncRowStore), (store) => store.loadClientId),
-    )
+    const claim = (candidateClientId: string) =>
+      inDatabase(
+        "client-id",
+        Effect.flatMap(Effect.service(SyncRowStore), (store) => store.claimClientId(candidateClientId)),
+      )
 
-    yield* inDatabase(
-      "client-id",
-      Effect.flatMap(Effect.service(SyncRowStore), (store) => store.saveClientId("client_1")),
-    )
-
-    const secondLoad = yield* inDatabase(
-      "client-id",
-      Effect.flatMap(Effect.service(SyncRowStore), (store) => store.loadClientId),
-    )
-
-    expect([firstLoad, secondLoad]).toEqual([Option.none(), Option.some("client_1")])
+    expect([yield* claim("client_1"), yield* claim("client_2")]).toEqual(["client_1", "client_1"])
   }),
+)
+
+it.effect("rows are loaded by id, without the ones that are not stored", () =>
+  inDatabase(
+    "rows-with-ids",
+    Effect.gen(function* () {
+      const syncRowStore = yield* SyncRowStore
+
+      yield* saveNotes({ cursor: 3, changed: [noteRow("note_1", "One"), noteRow("note_2", "Two")] })
+
+      expect(yield* syncRowStore.loadRows({ ...notesInOrganizationOne, ids: ["note_2", "note_7"] })).toEqual([
+        noteRow("note_2", "Two"),
+      ])
+    }),
+  ),
 )

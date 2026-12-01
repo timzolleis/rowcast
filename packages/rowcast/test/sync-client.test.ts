@@ -1,9 +1,11 @@
+import "fake-indexeddb/auto"
 import { PgliteClient } from "@effect/sql-pglite"
 import { expect, it } from "@effect/vitest"
-import { Context, Data, Effect, Fiber, Layer, Option, Queue, Ref, Schema, Stream } from "effect"
-import type { Scope } from "effect"
+import { Context, Data, Effect, Exit, Fiber, Layer, Option, Queue, Ref, Schema, Scope, Stream } from "effect"
 import { Rpc, RpcGroup, RpcMiddleware, RpcTest } from "effect/rpc"
+import { layerIndexedDb } from "../src/client/indexed-db-sync-row-store.ts"
 import { SyncClient } from "../src/client/sync-client.ts"
+import { SyncLeader } from "../src/client/sync-leader.ts"
 import { SyncRowStore } from "../src/client/sync-row-store.ts"
 import { PgSyncStorage } from "../src/server/pg-sync-storage.ts"
 import { SyncWake } from "../src/server/sync-wake.ts"
@@ -321,6 +323,121 @@ clientTest(
     expect(sentRequest.clientId).toBe(syncClient.clientId)
     expect(sentRequest.cursors).toMatchObject([{ viewName: "Notes", audienceKey: "Organization:org_1" }])
     expect(sentRequest.cursors[0]?.cursor).toBeGreaterThan(0)
+  }),
+)
+
+const openTab = (input: { readonly browserName: string; readonly streamOpenCount: Ref.Ref<number> }) =>
+  Effect.gen(function* () {
+    const rpcClient = yield* AppRpcClient
+
+    const tabLayer = AppSyncClient.layer((request) =>
+      Stream.unwrap(
+        Effect.as(
+          Ref.update(input.streamOpenCount, (openCount) => openCount + 1),
+          rpcClient.AppSync(request),
+        ),
+      ),
+    ).pipe(Layer.provide(Layer.mergeAll(layerIndexedDb(input.browserName), SyncLeader.layerBrowser(input.browserName))))
+
+    const tabScope = yield* Scope.make()
+    const tabContext = yield* Layer.buildWithScope(tabLayer, tabScope)
+
+    return { syncClient: Context.get(tabContext, AppSyncClient), closeTab: Scope.close(tabScope, Exit.void) }
+  })
+
+clientTest(
+  "two tabs share one stream, and the second tab shows the rows the first tab's stream brings",
+  Effect.gen(function* () {
+    const rpcClient = yield* AppRpcClient
+    const streamOpenCount = yield* Ref.make(0)
+    const leaderTab = yield* openTab({ browserName: "two-tabs", streamOpenCount })
+    const followerTab = yield* openTab({ browserName: "two-tabs", streamOpenCount })
+    const leaderStates = yield* collectRowStates(leaderTab.syncClient.watch(Notes, organizationOne))
+    const followerStates = yield* collectRowStates(followerTab.syncClient.watch(Notes, organizationOne))
+
+    yield* rpcClient.RenameNote({ noteId: "note_1", title: "One" })
+    yield* takeUntil(leaderStates, hasTitles("One"))
+    yield* takeUntil(followerStates, hasTitles("One"))
+
+    expect(yield* Ref.get(streamOpenCount)).toBe(1)
+    expect(followerTab.syncClient.clientId).toBe(leaderTab.syncClient.clientId)
+
+    yield* followerTab.closeTab
+    yield* leaderTab.closeTab
+  }),
+)
+
+clientTest(
+  "an on-demand audience watched in the second tab is synced by the first tab's stream",
+  Effect.gen(function* () {
+    const appStore = yield* AppStore
+    const streamOpenCount = yield* Ref.make(0)
+    const leaderTab = yield* openTab({ browserName: "follower-watch", streamOpenCount })
+    const followerTab = yield* openTab({ browserName: "follower-watch", streamOpenCount })
+
+    yield* Ref.set(appStore.documents, [{ batchId: "batch_1", documentId: "document_1", text: "Invoice" }])
+
+    const documentStates = yield* collectRowStates(
+      followerTab.syncClient.watch(Documents, BatchAudience.make({ batchId: "batch_1" })),
+    )
+
+    const seenStates = yield* takeUntil(documentStates, (documents) => documents.length === 1)
+
+    expect(seenStates.at(-1)).toEqual([{ documentId: "document_1", text: "Invoice" }])
+
+    yield* followerTab.closeTab
+    yield* leaderTab.closeTab
+  }),
+)
+
+clientTest(
+  "an action in the second tab is confirmed through the first tab's stream",
+  Effect.gen(function* () {
+    const rpcClient = yield* AppRpcClient
+    const streamOpenCount = yield* Ref.make(0)
+    const leaderTab = yield* openTab({ browserName: "follower-action", streamOpenCount })
+    const followerTab = yield* openTab({ browserName: "follower-action", streamOpenCount })
+    const followerStates = yield* collectRowStates(followerTab.syncClient.watch(Notes, organizationOne))
+
+    const renameNote = followerTab.syncClient.action(Notes, {
+      optimistic: (input: { readonly noteId: string; readonly title: string }, notes) =>
+        notes.update(input.noteId, (note) => ({ ...note, title: input.title })),
+      send: (input) => rpcClient.RenameNote(input),
+    })
+
+    yield* rpcClient.RenameNote({ noteId: "note_1", title: "One" })
+    yield* takeUntil(followerStates, hasTitles("One"))
+    yield* renameNote({ noteId: "note_1", title: "  New  " })
+
+    const seenStates = yield* takeUntil(followerStates, hasTitles("New"))
+
+    expect(seenStates.map(titles)).toContainEqual(["  New  "])
+    expect(seenStates.map(titles)).not.toContainEqual(["One"])
+    expect(yield* Ref.get(streamOpenCount)).toBe(1)
+
+    yield* followerTab.closeTab
+    yield* leaderTab.closeTab
+  }),
+)
+
+clientTest(
+  "when the tab that holds the stream closes, another tab opens one and keeps syncing",
+  Effect.gen(function* () {
+    const rpcClient = yield* AppRpcClient
+    const streamOpenCount = yield* Ref.make(0)
+    const leaderTab = yield* openTab({ browserName: "leader-closes", streamOpenCount })
+    const followerTab = yield* openTab({ browserName: "leader-closes", streamOpenCount })
+    const followerStates = yield* collectRowStates(followerTab.syncClient.watch(Notes, organizationOne))
+
+    yield* rpcClient.RenameNote({ noteId: "note_1", title: "One" })
+    yield* takeUntil(followerStates, hasTitles("One"))
+    yield* leaderTab.closeTab
+    yield* rpcClient.RenameNote({ noteId: "note_1", title: "Two" })
+    yield* takeUntil(followerStates, hasTitles("Two"))
+
+    expect(yield* Ref.get(streamOpenCount)).toBe(2)
+
+    yield* followerTab.closeTab
   }),
 )
 

@@ -22,7 +22,13 @@ export type PendingWrite = {
   readonly confirmedPairKeys: ReadonlyArray<string>
 }
 
+export type TabState = {
+  readonly watchedAudienceKeys: ReadonlyArray<string>
+  readonly unconfirmedWriteIds: ReadonlyArray<string>
+}
+
 export type ClientState = {
+  readonly otherTabStates: ReadonlyMap<string, TabState>
   readonly confirmedRowsPerPairKey: ReadonlyMap<string, ConfirmedRows>
   readonly pendingWrites: ReadonlyArray<PendingWrite>
   readonly watchCountPerAudienceKey: ReadonlyMap<string, number>
@@ -30,6 +36,7 @@ export type ClientState = {
 }
 
 export const emptyClientState: ClientState = {
+  otherTabStates: new Map(),
   confirmedRowsPerPairKey: new Map(),
   pendingWrites: [],
   watchCountPerAudienceKey: new Map(),
@@ -151,6 +158,21 @@ export const stateAfterMessage = (input: {
   return withoutSettledWrites(nextState, views)
 }
 
+export const ownTabState = (state: ClientState): TabState => ({
+  watchedAudienceKeys: [...state.watchCountPerAudienceKey.keys()].toSorted(),
+  unconfirmedWriteIds: state.pendingWrites
+    .filter((pendingWrite) => Option.isNone(pendingWrite.touchedPairKeys))
+    .map((pendingWrite) => pendingWrite.writeId),
+})
+
+export const watchedKeysInAllTabs = (state: ClientState) =>
+  [
+    ...new Set([
+      ...state.watchCountPerAudienceKey.keys(),
+      ...[...state.otherTabStates.values()].flatMap((tabState) => tabState.watchedAudienceKeys),
+    ]),
+  ].toSorted()
+
 export const requestForState = (input: {
   readonly clientId: string
   readonly state: ClientState
@@ -162,9 +184,10 @@ export const requestForState = (input: {
   return {
     clientId: input.clientId,
     watchedAudienceKeys,
-    unconfirmedWriteIds: state.pendingWrites
-      .filter((pendingWrite) => Option.isNone(pendingWrite.touchedPairKeys))
-      .map((pendingWrite) => pendingWrite.writeId),
+    unconfirmedWriteIds: [
+      ...ownTabState(state).unconfirmedWriteIds,
+      ...[...state.otherTabStates.values()].flatMap((tabState) => tabState.unconfirmedWriteIds),
+    ],
     cursors: [...state.confirmedRowsPerPairKey.entries()].flatMap(([key, confirmedRows]) => {
       const pair = pairFromKey(key)
 

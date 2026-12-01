@@ -23,6 +23,8 @@ const StoredRowRecord = Schema.Struct({
   row: Schema.Unknown,
 })
 
+const isClientId = Schema.is(Schema.String)
+
 const viewAudienceRecordKey = (viewAudience: { readonly viewName: string; readonly audienceKey: string }) =>
   `${viewAudience.viewName}${keySeparator}${viewAudience.audienceKey}`
 
@@ -71,16 +73,42 @@ export const layerIndexedDb = (databaseName: string) =>
       const decodeRowRecords = Schema.decodeUnknownEffect(Schema.Array(StoredRowRecord))
 
       return SyncRowStore.of({
-        loadClientId: Effect.map(
-          requestOutcome<unknown>(database.transaction(metaStoreName).objectStore(metaStoreName).get(clientIdKey)),
-          (storedClientId) => Option.filter(Option.fromNullishOr(storedClientId), Schema.is(Schema.String)),
-        ),
-        saveClientId: (clientId) =>
-          Effect.asVoid(
-            requestOutcome(
-              database.transaction(metaStoreName, "readwrite").objectStore(metaStoreName).put(clientId, clientIdKey),
-            ),
-          ),
+        claimClientId: (candidateClientId) =>
+          Effect.callback<string>((resume) => {
+            const transaction = database.transaction(metaStoreName, "readwrite")
+            const metaStore = transaction.objectStore(metaStoreName)
+            const storedClientIdRequest: IDBRequest<unknown> = metaStore.get(clientIdKey)
+
+            storedClientIdRequest.addEventListener("success", () => {
+              const storedClientId = storedClientIdRequest.result
+
+              if (isClientId(storedClientId)) {
+                resume(Effect.succeed(storedClientId))
+
+                return
+              }
+
+              metaStore.put(candidateClientId, clientIdKey)
+              transaction.addEventListener("complete", () => resume(Effect.succeed(candidateClientId)))
+            })
+
+            transaction.addEventListener("abort", () => resume(Effect.die(transaction.error)))
+          }),
+        loadRows: (input) =>
+          Effect.gen(function* () {
+            const viewAudienceKey = viewAudienceRecordKey(input)
+            const transaction = database.transaction(rowStoreName)
+            const rowStore = transaction.objectStore(rowStoreName)
+            const rowRequests = input.ids.map((id): IDBRequest<unknown> => rowStore.get([viewAudienceKey, id]))
+
+            yield* transactionDone(transaction)
+
+            const rowRecords = yield* decodeRowRecords(
+              rowRequests.map((rowRequest) => rowRequest.result).filter((storedRow) => storedRow !== undefined),
+            )
+
+            return rowRecords.map((rowRecord) => SyncedRow.make({ id: rowRecord.id, row: rowRecord.row }))
+          }).pipe(Effect.orDie),
         loadViewAudiences: Effect.gen(function* () {
           const transaction = database.transaction([viewAudienceStoreName, rowStoreName])
           const viewAudiencesRequest = transaction.objectStore(viewAudienceStoreName).getAll()

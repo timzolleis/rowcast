@@ -18,11 +18,23 @@ import { RpcClient } from "effect/rpc"
 import type { Rpc, RpcClientError, RpcGroup } from "effect/rpc"
 import type { AnyAudienceClass, AudienceClassValue } from "../audience.ts"
 import { CurrentClientWrite } from "../current-client-write.ts"
+import { RowsFrame } from "../sync-message.ts"
 import type { SyncMessage, SyncRequest } from "../sync-message.ts"
 import type { SyncedView } from "../synced-view.ts"
-import { emptyClientState, emptyConfirmedRows, pairKey, requestForState, stateAfterMessage } from "./client-state.ts"
+import {
+  emptyClientState,
+  emptyConfirmedRows,
+  ownTabState,
+  pairKey,
+  requestForState,
+  stateAfterMessage,
+  watchedKeysInAllTabs,
+} from "./client-state.ts"
 import type { ClientState, ClientView, PendingWrite, RowsEdit } from "./client-state.ts"
+import { SyncLeader } from "./sync-leader.ts"
 import { SyncRowStore } from "./sync-row-store.ts"
+import { FrameStored, LeaderStarted, MessageRelayed, TabStateChanged } from "./tab-message.ts"
+import type { TabMessage } from "./tab-message.ts"
 import { layerHttpApiClient, layerRpcClient } from "../write-confirmation-middleware.ts"
 import type { WriteConfirmationHttpApi, WriteConfirmationRpc } from "../write-confirmation-middleware.ts"
 
@@ -71,16 +83,9 @@ const openSyncClient = (input: {
     const { views, openStream } = input
     const syncRowStore = yield* SyncRowStore
 
-    const clientId = yield* Effect.flatMap(syncRowStore.loadClientId, (storedClientId) =>
-      Option.match(storedClientId, {
-        onSome: (stored) => Effect.succeed(stored),
-        onNone: () =>
-          Effect.tap(
-            Effect.sync(() => crypto.randomUUID()),
-            (createdClientId) => syncRowStore.saveClientId(createdClientId),
-          ),
-      }),
-    )
+    const syncLeader = yield* SyncLeader
+    const clientScope = yield* Effect.scope
+    const clientId = yield* syncRowStore.claimClientId(crypto.randomUUID())
 
     const storedViewAudiences = yield* syncRowStore.loadViewAudiences
 
@@ -114,9 +119,95 @@ const openSyncClient = (input: {
         )
 
         yield* SubscriptionRef.update(stateRef, (state) => stateAfterMessage({ state, message, views }))
+
+        yield* syncLeader.post(
+          Match.value(message).pipe(
+            Match.tag("RowsFrame", (rowsFrame) =>
+              FrameStored.make({
+                viewName: rowsFrame.viewName,
+                audienceKey: rowsFrame.audienceKey,
+                cursor: rowsFrame.cursor,
+                resets: rowsFrame.resets,
+                changedIds: rowsFrame.changed.map(({ id }) => id),
+                removedIds: rowsFrame.removedIds,
+                confirmedWriteIds: rowsFrame.confirmedWriteIds,
+              }),
+            ),
+            Match.orElse((relayedMessage) => MessageRelayed.make({ message: relayedMessage })),
+          ),
+        )
       })
 
-    const watchedKeys = (state: ClientState) => [...state.watchCountPerAudienceKey.keys()].toSorted()
+    const forgetTabWhenClosed = (tabId: string) =>
+      Effect.andThen(
+        syncLeader.awaitTabClosed(tabId),
+        SubscriptionRef.update(stateRef, (state) => {
+          const otherTabStates = new Map(state.otherTabStates)
+
+          otherTabStates.delete(tabId)
+
+          return { ...state, otherTabStates }
+        }),
+      )
+
+    const postOwnTabState = Effect.flatMap(SubscriptionRef.get(stateRef), (state) =>
+      syncLeader.post(TabStateChanged.make({ tabId: syncLeader.tabId, ...ownTabState(state) })),
+    )
+
+    const applyTabMessage = (tabMessage: TabMessage) =>
+      Match.value(tabMessage).pipe(
+        Match.tagsExhaustive({
+          FrameStored: (frameStored) =>
+            Effect.gen(function* () {
+              const storedRows = yield* syncRowStore.loadRows({
+                viewName: frameStored.viewName,
+                audienceKey: frameStored.audienceKey,
+                ids: frameStored.changedIds,
+              })
+
+              const message = RowsFrame.make({
+                viewName: frameStored.viewName,
+                audienceKey: frameStored.audienceKey,
+                cursor: frameStored.cursor,
+                resets: frameStored.resets,
+                changed: storedRows,
+                removedIds: frameStored.removedIds,
+                confirmedWriteIds: frameStored.confirmedWriteIds,
+              })
+
+              yield* SubscriptionRef.update(stateRef, (state) => stateAfterMessage({ state, message, views }))
+            }),
+          MessageRelayed: ({ message }) =>
+            SubscriptionRef.update(stateRef, (state) => stateAfterMessage({ state, message, views })),
+          TabStateChanged: (tabStateChanged) =>
+            Effect.gen(function* () {
+              const isKnownTab = (yield* SubscriptionRef.get(stateRef)).otherTabStates.has(tabStateChanged.tabId)
+
+              yield* SubscriptionRef.update(stateRef, (state) => ({
+                ...state,
+                otherTabStates: new Map(state.otherTabStates).set(tabStateChanged.tabId, {
+                  watchedAudienceKeys: tabStateChanged.watchedAudienceKeys,
+                  unconfirmedWriteIds: tabStateChanged.unconfirmedWriteIds,
+                }),
+              }))
+
+              if (!isKnownTab) yield* Effect.forkIn(forgetTabWhenClosed(tabStateChanged.tabId), clientScope)
+            }),
+          LeaderStarted: () => postOwnTabState,
+        }),
+      )
+
+    yield* Effect.forkScoped(Stream.runForEach(syncLeader.tabMessages, applyTabMessage))
+
+    yield* Effect.forkScoped(
+      SubscriptionRef.changes(stateRef).pipe(
+        Stream.map((state) => JSON.stringify(ownTabState(state))),
+        Stream.changes,
+        Stream.runForEach(() => postOwnTabState),
+      ),
+    )
+
+    const watchedKeys = watchedKeysInAllTabs
 
     const connectedKeysRef = yield* Ref.make<ReadonlyArray<string>>([])
 
@@ -152,7 +243,16 @@ const openSyncClient = (input: {
       }),
     )
 
-    yield* Effect.forkScoped(superviseConnection)
+    yield* Effect.forkScoped(
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* syncLeader.holdLeadership
+          yield* syncLeader.post(LeaderStarted.make({}))
+
+          return yield* superviseConnection
+        }),
+      ),
+    )
 
     const changeWatchCount = (audienceKey: string, countChange: number) =>
       SubscriptionRef.update(stateRef, (state) => {

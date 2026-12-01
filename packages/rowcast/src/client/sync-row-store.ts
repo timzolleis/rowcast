@@ -21,9 +21,13 @@ export type StoredRowsChange = {
 export class SyncRowStore extends Context.Service<
   SyncRowStore,
   {
-    readonly loadClientId: Effect.Effect<Option.Option<string>>
-    saveClientId(clientId: string): Effect.Effect<void>
+    claimClientId(candidateClientId: string): Effect.Effect<string>
     readonly loadViewAudiences: Effect.Effect<ReadonlyArray<StoredViewAudience>>
+    loadRows(input: {
+      readonly viewName: string
+      readonly audienceKey: string
+      readonly ids: ReadonlyArray<string>
+    }): Effect.Effect<ReadonlyArray<SyncedRow>>
     saveRowsChange(rowsChange: StoredRowsChange): Effect.Effect<void>
     deleteViewAudience(viewAudience: { readonly viewName: string; readonly audienceKey: string }): Effect.Effect<void>
   }
@@ -39,8 +43,18 @@ export class SyncRowStore extends Context.Service<
           stored.viewName === viewAudience.viewName && stored.audienceKey === viewAudience.audienceKey
 
       return SyncRowStore.of({
-        loadClientId: Ref.get(clientIdRef),
-        saveClientId: (clientId) => Ref.set(clientIdRef, Option.some(clientId)),
+        claimClientId: (candidateClientId) =>
+          Ref.modify(clientIdRef, (storedClientId) => {
+            const clientId = Option.getOrElse(storedClientId, () => candidateClientId)
+
+            return [clientId, Option.some(clientId)]
+          }),
+        loadRows: (input) =>
+          Effect.map(Ref.get(viewAudiencesRef), (viewAudiences) =>
+            (viewAudiences.find(isSameViewAudience(input))?.syncedRows ?? []).filter(({ id }) =>
+              input.ids.includes(id),
+            ),
+          ),
         loadViewAudiences: Ref.get(viewAudiencesRef),
         saveRowsChange: (rowsChange) =>
           Ref.update(viewAudiencesRef, (viewAudiences) => {

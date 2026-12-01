@@ -252,6 +252,17 @@ const SyncRowStoreLayer = layerIndexedDbSyncRowStore("app-sync")
 
 `SyncRowStore.layerMemory` keeps them for the life of the page. `SyncRowStore` is a port: implement it for another store.
 
+Share one stream between tabs:
+
+```ts
+const SyncLeaderLayer = SyncLeader.layerBrowser("app-sync")
+```
+
+- One tab holds the stream and writes the store. The other tabs read the changed rows from the store when it tells them.
+- A tab's watches and writes go through that tab's stream; when it closes, another tab takes over.
+- It needs a store all tabs share, so use it with the IndexedDB store and the same name.
+- Without it, every tab opens its own stream.
+
 ### 2. Watch rows
 
 ```ts
@@ -302,6 +313,7 @@ Built and tested (`packages/rowcast/src`):
 - `AppSync.rpc`, and `WriteConfirmationMiddleware` for RPC on both sides, tested end to end in process: a write over RPC is confirmed on the same client's stream, and a write that changes nothing is reported as finished.
 - `SyncClient.Service`, with `watch` and `action` (client steps 1 to 3), tested against the server over an in-process RPC client: rows follow writes, an optimistic row shows at once and gives way to the server's row, a failed send removes it, a write that changes nothing removes it, watching an on-demand audience loads it, a refused audience fails the watch.
 - `SyncRowStore`, the client's row store port, with a memory layer and an IndexedDB layer: a client that starts again shows the stored rows, keeps its client id and asks for changes after its cursor. The IndexedDB layer is tested against `fake-indexeddb`, not in a browser.
+- `SyncLeader.layerBrowser`: tabs share one stream through Web Locks, a `BroadcastChannel` and the shared store. Tested with two clients in one process, on Node's own Web Locks and `BroadcastChannel`, not in a browser: one stream for two tabs, a watch and an action in the second tab, and takeover when the first tab closes.
 - The whole path over real HTTP: `examples/notes` has a test with two clients against one server.
 - `AppSync.endpoint(path)`, `AppSync.handleEndpoint`, `WriteConfirmationMiddleware.HttpApi` on both sides and `SyncClient.layerHttpApi`, tested over real HTTP with SSE: an action shows its optimistic row, then the server's row.
 - Compile errors, each with a test: an RPC group or an `HttpApi` that lacks the sync stream, or has a write without the write confirmation middleware, is refused by `layerRpc` and `layerHttpApi`.
@@ -312,7 +324,7 @@ Not built:
 - A minimum interval between reads, and shared reads between streams.
 - Access is checked when a stream opens, not again: a user who loses access keeps getting rows until the stream reconnects.
 - `SyncWake` across several servers (Postgres `LISTEN`/`NOTIFY`).
-- On the client: `SyncLeader` (two tabs open two streams and overwrite one store), pending writes kept across a reload, stored rows surviving a row schema change (change the database name when a row's schema changes), batching of restarts, a growing reconnect delay, and the UI adapters.
+- On the client: a hidden tab skipping reads until it is shown, a tab ignoring audiences only other tabs watch, giving up the stream on `freeze` or `pagehide`, pending writes kept across a reload, stored rows surviving a row schema change (change the database name when a row's schema changes), batching of restarts, a growing reconnect delay, and the UI adapters.
 - A browser demo. `examples/notes` is a terminal demo: one server, any number of clients, Effect RPC over plain HTTP.
 
 Not designed:
