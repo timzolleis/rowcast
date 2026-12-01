@@ -1,0 +1,260 @@
+import { PgliteClient } from "@effect/sql-pglite"
+import { expect, it } from "@effect/vitest"
+import { Context, Data, Effect, Layer, Queue, Ref, Schema, Stream } from "effect"
+import type { Scope } from "effect"
+import { Rpc, RpcGroup, RpcMiddleware, RpcTest } from "effect/rpc"
+import { SyncClient } from "../src/client/sync-client.ts"
+import { PgSyncStorage } from "../src/server/pg-sync-storage.ts"
+import { SyncWake } from "../src/server/sync-wake.ts"
+import { WriteConfirmationMiddleware } from "../src/write-confirmation-middleware.ts"
+import {
+  AppStore,
+  AppSync,
+  BatchAudience,
+  BatchAudienceLayer,
+  CurrentUser,
+  Documents,
+  DocumentsLayer,
+  Notes,
+  NotesLayer,
+  NoteWrittenEvent,
+  OrganizationAudience,
+  OrganizationAudienceLayer,
+} from "./fixtures/notes-app.ts"
+
+class RenameRefused extends Schema.TaggedError<RenameRefused>()("RenameRefused", {}) {}
+
+class SessionRpc extends RpcMiddleware.Service<SessionRpc, { provides: CurrentUser }>()("test/SessionRpc") {}
+
+const SessionRpcLayer = Layer.succeed(
+  SessionRpc,
+  SessionRpc.of((handler) =>
+    Effect.provideService(
+      handler,
+      CurrentUser,
+      CurrentUser.of({ userId: "user_1", organizationIds: ["org_1"], readableBatchIds: ["batch_1"] }),
+    ),
+  ),
+)
+
+const RenameNote = Rpc.make("RenameNote", { payload: { noteId: Schema.String, title: Schema.String } })
+
+const RefuseRename = Rpc.make("RefuseRename", { error: RenameRefused })
+
+const TouchNothing = Rpc.make("TouchNothing")
+
+const AppRpcs = RpcGroup.make(RenameNote, RefuseRename, TouchNothing, AppSync.rpc)
+  .middleware(SessionRpc)
+  .middleware(WriteConfirmationMiddleware.Rpc)
+
+const AppRpcsLayer = AppRpcs.toLayer(
+  Effect.gen(function* () {
+    const appStore = yield* AppStore
+
+    return {
+      RenameNote: ({ noteId, title }) =>
+        Effect.gen(function* () {
+          yield* Ref.update(appStore.notes, (storedNotes) => [
+            ...storedNotes.filter((storedNote) => storedNote.noteId !== noteId),
+            { organizationId: "org_1", noteId, title: title.trim() },
+          ])
+
+          yield* AppSync.publish(NoteWrittenEvent.make({ organizationId: "org_1", noteId }))
+        }),
+      RefuseRename: () => Effect.fail(new RenameRefused()),
+      TouchNothing: () => Effect.void,
+      AppSync: (request) => AppSync.stream(request),
+    }
+  }),
+)
+
+const makeAppRpcClient = RpcTest.makeClient(AppRpcs)
+
+class AppRpcClient extends Context.Service<AppRpcClient, Effect.Success<typeof makeAppRpcClient>>()(
+  "test/AppRpcClient",
+) {}
+
+class AppSyncClient extends SyncClient.Service<AppSyncClient>()("test/AppSyncClient", { sync: AppSync }) {}
+
+const AppSyncClientLayer = Layer.unwrap(
+  Effect.map(Effect.service(AppRpcClient), (rpcClient) => AppSyncClient.layer((request) => rpcClient.AppSync(request))),
+)
+
+const TestLayer = AppSyncClientLayer.pipe(
+  Layer.provideMerge(Layer.effect(AppRpcClient, makeAppRpcClient)),
+  Layer.provideMerge(AppRpcsLayer),
+  Layer.provideMerge(
+    Layer.mergeAll(
+      SessionRpcLayer,
+      WriteConfirmationMiddleware.layerRpc,
+      WriteConfirmationMiddleware.layerRpcClient,
+      NotesLayer,
+      DocumentsLayer,
+      OrganizationAudienceLayer,
+      BatchAudienceLayer,
+    ),
+  ),
+  Layer.provideMerge(PgSyncStorage.layer),
+  Layer.provideMerge(Layer.mergeAll(SyncWake.layerMemory, AppStore.layer)),
+  Layer.provideMerge(Layer.effectDiscard(PgSyncStorage.createTables).pipe(Layer.provideMerge(PgliteClient.layer()))),
+)
+
+class RowStatesEnded extends Data.TaggedError("RowStatesEnded")<{}> {}
+
+const collectRowStates = <Row, WatchError>(rowStates: Stream.Stream<ReadonlyArray<Row>, WatchError>) =>
+  Effect.gen(function* () {
+    const collectedRowStates = yield* Queue.unbounded<ReadonlyArray<Row>, WatchError | RowStatesEnded>()
+
+    yield* Effect.forkScoped(
+      Stream.runForEach(rowStates, (rowState) => Queue.offer(collectedRowStates, rowState)).pipe(
+        Effect.andThen(Effect.fail(new RowStatesEnded())),
+        Effect.catch((watchError) => Queue.fail(collectedRowStates, watchError)),
+      ),
+    )
+
+    return collectedRowStates
+  })
+
+const takeUntil = <Row, WatchError>(
+  collectedRowStates: Queue.Dequeue<ReadonlyArray<Row>, WatchError>,
+  isExpected: (rowState: ReadonlyArray<Row>) => boolean,
+): Effect.Effect<ReadonlyArray<ReadonlyArray<Row>>, WatchError> =>
+  Effect.gen(function* () {
+    const rowState = yield* Queue.take(collectedRowStates)
+
+    if (isExpected(rowState)) return [rowState]
+
+    return [rowState, ...(yield* takeUntil(collectedRowStates, isExpected))]
+  })
+
+const organizationOne = OrganizationAudience.make({ organizationId: "org_1" })
+
+const titles = (noteRows: ReadonlyArray<{ readonly title: string }>) => noteRows.map((note) => note.title)
+
+const hasTitles =
+  (...expectedTitles: ReadonlyArray<string>) =>
+  (noteRows: ReadonlyArray<{ readonly title: string }>) =>
+    titles(noteRows).join("|") === expectedTitles.join("|")
+
+const clientTest = <TestError, TestRequires extends Layer.Success<typeof TestLayer> | Scope.Scope>(
+  name: string,
+  test: Effect.Effect<void, TestError, TestRequires>,
+) => it.live(name, () => test.pipe(Effect.provide(TestLayer), Effect.scoped), 20_000)
+
+clientTest(
+  "a watched view shows the rows and follows writes made elsewhere",
+  Effect.gen(function* () {
+    const syncClient = yield* AppSyncClient
+    const rpcClient = yield* AppRpcClient
+    const noteStates = yield* collectRowStates(syncClient.watch(Notes, organizationOne))
+
+    yield* takeUntil(noteStates, hasTitles())
+    yield* rpcClient.RenameNote({ noteId: "note_1", title: "One" })
+
+    const seenStates = yield* takeUntil(noteStates, hasTitles("One"))
+
+    expect(seenStates.at(-1)).toEqual([{ noteId: "note_1", title: "One" }])
+  }),
+)
+
+clientTest(
+  "an action shows its optimistic row at once and the server's row when the write is confirmed",
+  Effect.gen(function* () {
+    const syncClient = yield* AppSyncClient
+    const rpcClient = yield* AppRpcClient
+    const noteStates = yield* collectRowStates(syncClient.watch(Notes, organizationOne))
+
+    const renameNote = syncClient.action(Notes, {
+      optimistic: (input: { readonly noteId: string; readonly title: string }, notes) =>
+        notes.update(input.noteId, (note) => ({ ...note, title: input.title })),
+      send: (input) => rpcClient.RenameNote(input),
+    })
+
+    yield* rpcClient.RenameNote({ noteId: "note_1", title: "One" })
+    yield* takeUntil(noteStates, hasTitles("One"))
+    yield* renameNote({ noteId: "note_1", title: "  New  " })
+
+    const seenStates = yield* takeUntil(noteStates, hasTitles("New"))
+
+    expect(seenStates.map(titles)).toContainEqual(["  New  "])
+    expect(seenStates.map(titles)).not.toContainEqual(["One"])
+  }),
+)
+
+clientTest(
+  "a failed action removes its optimistic row and fails with the send's error",
+  Effect.gen(function* () {
+    const syncClient = yield* AppSyncClient
+    const rpcClient = yield* AppRpcClient
+    const noteStates = yield* collectRowStates(syncClient.watch(Notes, organizationOne))
+
+    const refusedRename = syncClient.action(Notes, {
+      optimistic: (noteId: string, notes) => notes.update(noteId, (note) => ({ ...note, title: "Refused" })),
+      send: () => rpcClient.RefuseRename(),
+    })
+
+    yield* rpcClient.RenameNote({ noteId: "note_1", title: "One" })
+    yield* takeUntil(noteStates, hasTitles("One"))
+
+    const sendError = yield* Effect.flip(refusedRename("note_1"))
+    const seenStates = yield* takeUntil(noteStates, hasTitles("One"))
+
+    expect(sendError).toBeInstanceOf(RenameRefused)
+    expect(seenStates.map(titles)).toContainEqual(["Refused"])
+  }),
+)
+
+clientTest(
+  "an action whose write changes no synced row loses its optimistic row when the write finishes",
+  Effect.gen(function* () {
+    const syncClient = yield* AppSyncClient
+    const rpcClient = yield* AppRpcClient
+    const noteStates = yield* collectRowStates(syncClient.watch(Notes, organizationOne))
+
+    const touchNothing = syncClient.action(Notes, {
+      optimistic: (noteId: string, notes) => notes.update(noteId, (note) => ({ ...note, title: "Ghost" })),
+      send: () => rpcClient.TouchNothing(),
+    })
+
+    yield* rpcClient.RenameNote({ noteId: "note_1", title: "One" })
+    yield* takeUntil(noteStates, hasTitles("One"))
+    yield* touchNothing("note_1")
+
+    const seenStates = yield* takeUntil(noteStates, hasTitles("One"))
+
+    expect(seenStates.map(titles)).toContainEqual(["Ghost"])
+  }),
+)
+
+clientTest(
+  "watching an on-demand audience loads its rows",
+  Effect.gen(function* () {
+    const syncClient = yield* AppSyncClient
+    const appStore = yield* AppStore
+
+    yield* Ref.set(appStore.documents, [{ batchId: "batch_1", documentId: "document_1", text: "Invoice" }])
+
+    const documentStates = yield* collectRowStates(
+      syncClient.watch(Documents, BatchAudience.make({ batchId: "batch_1" })),
+    )
+
+    const seenStates = yield* takeUntil(documentStates, (documents) => documents.length === 1)
+
+    expect(seenStates.at(-1)).toEqual([{ documentId: "document_1", text: "Invoice" }])
+  }),
+)
+
+clientTest(
+  "watching an on-demand audience the user may not access fails",
+  Effect.gen(function* () {
+    const syncClient = yield* AppSyncClient
+
+    const documentStates = yield* collectRowStates(
+      syncClient.watch(Documents, BatchAudience.make({ batchId: "batch_2" })),
+    )
+
+    const watchError = yield* Effect.flip(takeUntil(documentStates, () => false))
+
+    expect(watchError).toMatchObject({ audienceKey: "Batch:batch_2" })
+  }),
+)

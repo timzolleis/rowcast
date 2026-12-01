@@ -260,6 +260,7 @@ Built and tested (`packages/rowcast/src`):
 - `SyncStorage`, the storage port, and `PgSyncStorage`, its Postgres adapter: versions assigned after commit, write confirmations, leftovers, retention.
 - `SyncWake`, which wakes open streams, with an in-memory layer for one server process.
 - `AppSync.rpc`, and `WriteConfirmationMiddleware` for RPC on both sides, tested end to end in process: a write over RPC is confirmed on the same client's stream, and a write that changes nothing is reported as finished.
+- `SyncClient.Service`, with `watch` and `action` (client steps 1 to 3), tested against the server over an in-process RPC client: rows follow writes, an optimistic row shows at once and gives way to the server's row, a failed send removes it, a write that changes nothing removes it, watching an on-demand audience loads it, a refused audience fails the watch.
 - `AppSync.endpoint(path)` and `WriteConfirmationMiddleware.HttpApi`: they compile into an `HttpApi`, but no request has run through them yet.
 
 Not built:
@@ -269,7 +270,8 @@ Not built:
 - A minimum interval between reads, shared reads between streams, and a first load forced by an expired cursor.
 - `SyncWake` across several servers (Postgres `LISTEN`/`NOTIFY`).
 - `SyncStorage.layerPg` as a name (today `PgSyncStorage.layer`).
-- The client and its adapters, and the demo.
+- On the client: `layerRpc` and `layerHttpApi` (today `AppSyncClient.layer(openStream)` takes the stream function), `SyncRowStore` (rows live in memory only), `SyncLeader`, batching of restarts, a growing reconnect delay, and the UI adapters.
+- The demo.
 
 Not designed:
 

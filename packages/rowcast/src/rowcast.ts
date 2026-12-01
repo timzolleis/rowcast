@@ -27,6 +27,8 @@ export type RowcastOptions = { readonly pageSize: number }
 
 export type RegisteredView<ViewService, StreamRequirements> = {
   readonly name: string
+  readonly audienceName: string
+  readonly syncMode: SyncMode
   readonly changeRoutes: Effect.Effect<ReadonlyArray<ViewChangeRoute>, never, ViewService>
   readonly readers: (
     watchedAudienceKeys: ReadonlyArray<string>,
@@ -84,6 +86,8 @@ const makeWithViews = <Name extends string, ViewService, StreamRequirements>(
       SyncedViewService<AddedName> | AudienceSelf | Requires
     > = {
       name: syncedView.name,
+      audienceName: syncedView.audience.audienceName,
+      syncMode: syncedView.audience.syncMode,
       changeRoutes: Effect.map(Effect.service(syncedView.service), (viewDefinition) => viewDefinition.changes),
       readers: (watchedAudienceKeys) =>
         Effect.gen(function* () {

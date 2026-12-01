@@ -120,13 +120,22 @@ export const openSyncStream = <Requirements>(input: {
           const lastRow = syncedRows.at(-1)
           const isLastPage = lastRow === undefined || syncedRows.length < pageSize
 
+          const confirmedWriteIds = isLastPage
+            ? yield* syncStorage.listConfirmedWriteIds({
+                ...reader,
+                clientId: request.clientId,
+                cursor: firstSyncVersion,
+                frameCursor: loadCursor,
+              })
+            : []
+
           yield* sendRowsFrame({
             reader,
             cursor: isLastPage ? loadCursor : firstSyncVersion,
             resets: Option.isNone(lastId),
             changed: syncedRows,
             removedIds: [],
-            confirmedWriteIds: [],
+            confirmedWriteIds,
           })
 
           if (isLastPage) return
