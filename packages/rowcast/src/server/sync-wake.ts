@@ -1,24 +1,37 @@
-import { Context, Effect, Layer, PubSub } from "effect"
+import { Context, Effect, Layer, PubSub, Schema } from "effect"
 import type { Scope } from "effect"
 
+export const ViewAudienceWake = Schema.TaggedStruct("ViewAudienceWake", {
+  viewName: Schema.String,
+  audienceKey: Schema.String,
+})
+
+export const ClientWake = Schema.TaggedStruct("ClientWake", { clientId: Schema.String })
+
+export const EveryStreamWake = Schema.TaggedStruct("EveryStreamWake", {})
+
+export const SyncWakeKey = Schema.Union([ViewAudienceWake, ClientWake, EveryStreamWake])
+
+export type SyncWakeKey = typeof SyncWakeKey.Type
+
 export const viewAudienceWakeKey = (input: { readonly viewName: string; readonly audienceKey: string }) =>
-  `${input.viewName}\u0000${input.audienceKey}`
+  ViewAudienceWake.make({ viewName: input.viewName, audienceKey: input.audienceKey })
 
-export const clientWakeKey = (clientId: string) => `client\u0000${clientId}`
+export const clientWakeKey = (clientId: string) => ClientWake.make({ clientId })
 
-export const everyStreamWakeKey = "\u0000every-stream"
+export const everyStreamWakeKey = EveryStreamWake.make({})
 
 export class SyncWake extends Context.Service<
   SyncWake,
   {
-    notify(wakeKeys: ReadonlyArray<string>): Effect.Effect<void>
-    readonly subscribe: Effect.Effect<PubSub.Subscription<string>, never, Scope.Scope>
+    notify(wakeKeys: ReadonlyArray<SyncWakeKey>): Effect.Effect<void>
+    readonly subscribe: Effect.Effect<PubSub.Subscription<SyncWakeKey>, never, Scope.Scope>
   }
 >()("rowcast/SyncWake") {
   static readonly layerMemory = Layer.effect(
     SyncWake,
     Effect.gen(function* () {
-      const wakeKeys = yield* PubSub.unbounded<string>()
+      const wakeKeys = yield* PubSub.unbounded<SyncWakeKey>()
 
       return SyncWake.of({
         notify: (notifiedKeys) => Effect.asVoid(PubSub.publishAll(wakeKeys, notifiedKeys)),

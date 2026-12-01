@@ -1,10 +1,11 @@
 import { PgClient } from "@effect/sql-pg"
 import { expect, it } from "@effect/vitest"
-import { Array, Context, Effect, Layer, PubSub, Redacted } from "effect"
+import { Array, Context, Effect, Equal, Layer, PubSub, Redacted } from "effect"
 import { Client } from "pg"
 import { describe } from "vitest"
 import { PgSyncWake } from "../src/server/pg-sync-wake.ts"
 import { everyStreamWakeKey, SyncWake, viewAudienceWakeKey } from "../src/server/sync-wake.ts"
+import type { SyncWakeKey } from "../src/server/sync-wake.ts"
 
 const postgresUrl = process.env.SYNC_TEST_POSTGRES_URL
 const notesForOrganizationOne = viewAudienceWakeKey({ viewName: "Notes", audienceKey: "org_1" })
@@ -49,9 +50,9 @@ const twoServers = Effect.gen(function* () {
   return { databaseUrl, firstServer, secondServer }
 })
 
-const takeUntilMarker = (wakeKeys: PubSub.Subscription<string>, takenKeys: ReadonlyArray<string> = []) =>
-  Effect.flatMap(PubSub.take(wakeKeys), (wakeKey): Effect.Effect<ReadonlyArray<string>> =>
-    wakeKey === doneMarkerKey
+const takeUntilMarker = (wakeKeys: PubSub.Subscription<SyncWakeKey>, takenKeys: ReadonlyArray<SyncWakeKey> = []) =>
+  Effect.flatMap(PubSub.take(wakeKeys), (wakeKey): Effect.Effect<ReadonlyArray<SyncWakeKey>> =>
+    Equal.equals(wakeKey, doneMarkerKey)
       ? Effect.succeed([...takenKeys, wakeKey])
       : takeUntilMarker(wakeKeys, [...takenKeys, wakeKey]),
   )
@@ -67,7 +68,7 @@ describe.skipIf(postgresUrl === undefined)("PgSyncWake", () => {
 
           yield* firstServer.notify([notesForOrganizationOne])
 
-          expect(yield* PubSub.take(secondWakeKeys)).toBe(notesForOrganizationOne)
+          expect(yield* PubSub.take(secondWakeKeys)).toEqual(notesForOrganizationOne)
         }),
       ),
     30_000,
@@ -124,11 +125,11 @@ describe.skipIf(postgresUrl === undefined)("PgSyncWake", () => {
              where datname = current_database() and pid <> pg_backend_pid() and query like 'LISTEN%'`,
           )
 
-          expect(yield* PubSub.take(secondWakeKeys)).toBe(everyStreamWakeKey)
+          expect(yield* PubSub.take(secondWakeKeys)).toEqual(everyStreamWakeKey)
 
           yield* firstServer.notify([notesForOrganizationOne])
 
-          expect(yield* PubSub.take(secondWakeKeys)).toBe(notesForOrganizationOne)
+          expect(yield* PubSub.take(secondWakeKeys)).toEqual(notesForOrganizationOne)
         }),
       ),
     30_000,

@@ -1,11 +1,11 @@
-import { Effect, Option, PubSub, Queue, Ref, Stream } from "effect"
+import { Effect, HashMap, Match, Option, PubSub, Queue, Ref, Stream } from "effect"
 import { RowSelection } from "../row-selection.ts"
 import { AudienceDropped, AudienceRefused, RowsFrame, WritesFinished } from "../sync-message.ts"
 import type { SyncedRow, SyncMessage, SyncRequest } from "../sync-message.ts"
 import { firstSyncVersion } from "../sync-version.ts"
 import type { SyncVersion } from "../sync-version.ts"
 import { SyncStorage } from "./sync-storage.ts"
-import { clientWakeKey, everyStreamWakeKey, SyncWake, viewAudienceWakeKey } from "./sync-wake.ts"
+import { SyncWake, viewAudienceWakeKey } from "./sync-wake.ts"
 
 export type ViewAudienceReader = {
   readonly view: { readonly name: string }
@@ -44,19 +44,18 @@ export const openSyncStream = <Requirements>(input: {
 
       const readers = resolvedViews.flatMap((viewReaders) => viewReaders.readers)
       const refusedKeys = [...new Set(resolvedViews.flatMap((viewReaders) => viewReaders.refusedKeys))]
-      const readerPerWakeKey = new Map(readers.map((reader) => [readerWakeKey(reader), reader]))
+      const readerPerWakeKey = HashMap.fromIterable(readers.map((reader) => [readerWakeKey(reader), reader] as const))
 
       const cursorPerWakeKey = yield* Ref.make(
-        new Map(
-          request.cursors.map(({ viewName, audienceKey, cursor }) => [
-            viewAudienceWakeKey({ viewName, audienceKey }),
-            cursor,
-          ]),
+        HashMap.fromIterable(
+          request.cursors.map(
+            ({ viewName, audienceKey, cursor }) => [viewAudienceWakeKey({ viewName, audienceKey }), cursor] as const,
+          ),
         ),
       )
 
       const setCursor = (reader: ViewAudienceReader, cursor: SyncVersion) =>
-        Ref.update(cursorPerWakeKey, (cursors) => new Map(cursors).set(readerWakeKey(reader), cursor))
+        Ref.update(cursorPerWakeKey, HashMap.set(readerWakeKey(reader), cursor))
 
       const sendRowsFrame = (frame: {
         readonly reader: ViewAudienceReader
@@ -161,7 +160,7 @@ export const openSyncStream = <Requirements>(input: {
 
       const sendReaderChanges = (reader: ViewAudienceReader) =>
         Effect.flatMap(Ref.get(cursorPerWakeKey), (cursors) =>
-          Option.match(Option.fromNullishOr(cursors.get(readerWakeKey(reader))), {
+          Option.match(HashMap.get(cursors, readerWakeKey(reader)), {
             onNone: () => sendFirstLoad(reader),
             onSome: (cursor) => sendChangesAfter(reader, cursor),
           }),
@@ -169,7 +168,7 @@ export const openSyncStream = <Requirements>(input: {
 
       const sendChangesAfterRequestCursor = (reader: ViewAudienceReader) =>
         Effect.flatMap(Ref.get(cursorPerWakeKey), (cursors) =>
-          Option.match(Option.fromNullishOr(cursors.get(readerWakeKey(reader))), {
+          Option.match(HashMap.get(cursors, readerWakeKey(reader)), {
             onNone: () => sendFirstLoad(reader),
             onSome: (cursor) =>
               Effect.gen(function* () {
@@ -183,7 +182,7 @@ export const openSyncStream = <Requirements>(input: {
         )
 
       const droppedCursors = request.cursors.filter(
-        ({ viewName, audienceKey }) => !readerPerWakeKey.has(viewAudienceWakeKey({ viewName, audienceKey })),
+        ({ viewName, audienceKey }) => !HashMap.has(readerPerWakeKey, viewAudienceWakeKey({ viewName, audienceKey })),
       )
 
       const finishedWriteSequence = yield* Ref.make(yield* syncStorage.getFinishedWriteSequence(request.clientId))
@@ -221,14 +220,17 @@ export const openSyncStream = <Requirements>(input: {
 
       const followWakes: Effect.Effect<never> = Effect.forever(
         Effect.flatMap(PubSub.take(wakeKeys), (wakeKey) =>
-          wakeKey === everyStreamWakeKey
-            ? sendEveryChange
-            : wakeKey === clientWakeKey(request.clientId)
-              ? sendNewlyFinishedWrites
-              : Option.match(Option.fromNullishOr(readerPerWakeKey.get(wakeKey)), {
+          Match.value(wakeKey).pipe(
+            Match.tagsExhaustive({
+              EveryStreamWake: () => sendEveryChange,
+              ClientWake: ({ clientId }) => (clientId === request.clientId ? sendNewlyFinishedWrites : Effect.void),
+              ViewAudienceWake: (viewAudienceWake) =>
+                Option.match(HashMap.get(readerPerWakeKey, viewAudienceWake), {
                   onNone: () => Effect.void,
                   onSome: sendReaderChanges,
                 }),
+            }),
+          ),
         ),
       )
 

@@ -1,4 +1,4 @@
-import { Match, Option } from "effect"
+import { Equal, HashMap, Match, Option, Schema } from "effect"
 import type { SyncMode } from "../audience.ts"
 import type { SyncMessage, SyncRequest } from "../sync-message.ts"
 import type { SyncVersion } from "../sync-version.ts"
@@ -18,46 +18,49 @@ export type PendingWrite = {
   readonly writeId: string
   readonly viewName: string
   readonly editRows: RowsEdit<unknown>
-  readonly touchedPairKeys: Option.Option<ReadonlyArray<string>>
-  readonly confirmedPairKeys: ReadonlyArray<string>
+  readonly touchedPairKeys: Option.Option<ReadonlyArray<ViewAudiencePair>>
+  readonly confirmedPairKeys: ReadonlyArray<ViewAudiencePair>
 }
 
-export type TabState = {
-  readonly watchedAudienceKeys: ReadonlyArray<string>
-  readonly unconfirmedWriteIds: ReadonlyArray<string>
-}
+export const TabState = Schema.Struct({
+  watchedAudienceKeys: Schema.Array(Schema.String),
+  unconfirmedWriteIds: Schema.Array(Schema.String),
+})
+
+export type TabState = typeof TabState.Type
+
+export const isSameTabState = Schema.toEquivalence(TabState)
+
+export type ViewAudiencePair = { readonly viewName: string; readonly audienceKey: string }
 
 export type ClientState = {
   readonly otherTabStates: ReadonlyMap<string, TabState>
-  readonly confirmedRowsPerPairKey: ReadonlyMap<string, ConfirmedRows>
+  readonly confirmedRowsPerPairKey: HashMap.HashMap<ViewAudiencePair, ConfirmedRows>
   readonly pendingWrites: ReadonlyArray<PendingWrite>
-  readonly watchCountPerAudienceKey: ReadonlyMap<string, number>
+  readonly watchedAudienceKeys: ReadonlyArray<string>
   readonly refusedAudienceKeys: ReadonlyArray<string>
 }
 
 export const emptyClientState: ClientState = {
   otherTabStates: new Map(),
-  confirmedRowsPerPairKey: new Map(),
+  confirmedRowsPerPairKey: HashMap.empty(),
   pendingWrites: [],
-  watchCountPerAudienceKey: new Map(),
+  watchedAudienceKeys: [],
   refusedAudienceKeys: [],
 }
 
 export const emptyConfirmedRows: ConfirmedRows = { encodedRowPerId: new Map(), cursor: Option.none() }
 
-const pairSeparator = "\u0000"
+export const pairKey = (input: ViewAudiencePair): ViewAudiencePair => ({
+  viewName: input.viewName,
+  audienceKey: input.audienceKey,
+})
 
-export const pairKey = (input: { readonly viewName: string; readonly audienceKey: string }) =>
-  `${input.viewName}${pairSeparator}${input.audienceKey}`
-
-const pairFromKey = (key: string) => {
-  const [viewName = "", audienceKey = ""] = key.split(pairSeparator)
-
-  return { viewName, audienceKey }
-}
+const hasPair = (pairs: ReadonlyArray<ViewAudiencePair>, pair: ViewAudiencePair) =>
+  pairs.some((listedPair) => Equal.equals(listedPair, pair))
 
 const isSyncedPair = (input: {
-  readonly pair: { readonly viewName: string; readonly audienceKey: string }
+  readonly pair: ViewAudiencePair
   readonly watchedAudienceKeys: ReadonlyArray<string>
   readonly views: ReadonlyArray<ClientView>
 }) =>
@@ -74,7 +77,7 @@ const isSettled = (input: {
   readonly views: ReadonlyArray<ClientView>
 }) => {
   const { state, pendingWrite, views } = input
-  const watchedAudienceKeys = [...state.watchCountPerAudienceKey.keys()]
+  const { watchedAudienceKeys } = state
 
   return Option.match(pendingWrite.touchedPairKeys, {
     onNone: () => false,
@@ -82,11 +85,11 @@ const isSettled = (input: {
       touchedPairKeys
         .filter(
           (touchedPairKey) =>
-            pairFromKey(touchedPairKey).viewName === pendingWrite.viewName &&
-            state.confirmedRowsPerPairKey.has(touchedPairKey) &&
-            isSyncedPair({ pair: pairFromKey(touchedPairKey), watchedAudienceKeys, views }),
+            touchedPairKey.viewName === pendingWrite.viewName &&
+            HashMap.has(state.confirmedRowsPerPairKey, touchedPairKey) &&
+            isSyncedPair({ pair: touchedPairKey, watchedAudienceKeys, views }),
         )
-        .every((touchedPairKey) => pendingWrite.confirmedPairKeys.includes(touchedPairKey)),
+        .every((touchedPairKey) => hasPair(pendingWrite.confirmedPairKeys, touchedPairKey)),
   })
 }
 
@@ -106,7 +109,12 @@ export const stateAfterMessage = (input: {
     Match.tagsExhaustive({
       RowsFrame: (rowsFrame) => {
         const framePairKey = pairKey(rowsFrame)
-        const confirmedRows = state.confirmedRowsPerPairKey.get(framePairKey) ?? emptyConfirmedRows
+
+        const confirmedRows = Option.getOrElse(
+          HashMap.get(state.confirmedRowsPerPairKey, framePairKey),
+          () => emptyConfirmedRows,
+        )
+
         const encodedRowPerId = new Map(rowsFrame.resets ? [] : confirmedRows.encodedRowPerId)
 
         for (const { id, row } of rowsFrame.changed) encodedRowPerId.set(id, row)
@@ -115,7 +123,7 @@ export const stateAfterMessage = (input: {
 
         return {
           ...state,
-          confirmedRowsPerPairKey: new Map(state.confirmedRowsPerPairKey).set(framePairKey, {
+          confirmedRowsPerPairKey: HashMap.set(state.confirmedRowsPerPairKey, framePairKey, {
             encodedRowPerId,
             cursor:
               rowsFrame.cursor > 0
@@ -131,13 +139,10 @@ export const stateAfterMessage = (input: {
           ),
         }
       },
-      AudienceDropped: (audienceDropped) => {
-        const confirmedRowsPerPairKey = new Map(state.confirmedRowsPerPairKey)
-
-        confirmedRowsPerPairKey.delete(pairKey(audienceDropped))
-
-        return { ...state, confirmedRowsPerPairKey }
-      },
+      AudienceDropped: (audienceDropped) => ({
+        ...state,
+        confirmedRowsPerPairKey: HashMap.remove(state.confirmedRowsPerPairKey, pairKey(audienceDropped)),
+      }),
       AudienceRefused: (audienceRefused) => ({
         ...state,
         refusedAudienceKeys: [...state.refusedAudienceKeys, audienceRefused.audienceKey],
@@ -159,7 +164,7 @@ export const stateAfterMessage = (input: {
 }
 
 export const ownTabState = (state: ClientState): TabState => ({
-  watchedAudienceKeys: [...state.watchCountPerAudienceKey.keys()].toSorted(),
+  watchedAudienceKeys: state.watchedAudienceKeys.toSorted(),
   unconfirmedWriteIds: state.pendingWrites
     .filter((pendingWrite) => Option.isNone(pendingWrite.touchedPairKeys))
     .map((pendingWrite) => pendingWrite.writeId),
@@ -168,7 +173,7 @@ export const ownTabState = (state: ClientState): TabState => ({
 export const watchedKeysInAllTabs = (state: ClientState) =>
   [
     ...new Set([
-      ...state.watchCountPerAudienceKey.keys(),
+      ...state.watchedAudienceKeys,
       ...[...state.otherTabStates.values()].flatMap((tabState) => tabState.watchedAudienceKeys),
     ]),
   ].toSorted()
@@ -188,13 +193,11 @@ export const requestForState = (input: {
       ...ownTabState(state).unconfirmedWriteIds,
       ...[...state.otherTabStates.values()].flatMap((tabState) => tabState.unconfirmedWriteIds),
     ],
-    cursors: [...state.confirmedRowsPerPairKey.entries()].flatMap(([key, confirmedRows]) => {
-      const pair = pairFromKey(key)
-
-      return Option.match(confirmedRows.cursor, {
+    cursors: HashMap.toEntries(state.confirmedRowsPerPairKey).flatMap(([pair, confirmedRows]) =>
+      Option.match(confirmedRows.cursor, {
         onNone: () => [],
         onSome: (cursor) => (isSyncedPair({ pair, watchedAudienceKeys, views }) ? [{ ...pair, cursor }] : []),
-      })
-    }),
+      }),
+    ),
   }
 }

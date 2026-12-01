@@ -3,11 +3,14 @@ import {
   Data,
   Effect,
   Fiber,
+  HashMap,
   Layer,
   Match,
   Option,
   Predicate,
+  RcMap,
   Ref,
+  Schedule,
   Schema,
   Stream,
   SubscriptionRef,
@@ -24,6 +27,7 @@ import type { SyncedView } from "../synced-view.ts"
 import {
   emptyClientState,
   emptyConfirmedRows,
+  isSameTabState,
   ownTabState,
   pairKey,
   requestForState,
@@ -110,6 +114,12 @@ export interface SyncClientService {
 
 const reconnectDelay = "1 second"
 
+const reconnectSchedule = Schedule.jittered(
+  Schedule.min([Schedule.exponential(reconnectDelay), Schedule.spaced("30 seconds")]),
+)
+
+class SyncStreamEndedEarly extends Data.TaggedError("SyncStreamEndedEarly")<{}> {}
+
 const openSyncClient = (input: {
   readonly views: ReadonlyArray<ClientView>
   readonly openStream: (request: SyncRequest) => Stream.Stream<SyncMessage>
@@ -136,11 +146,14 @@ const openSyncClient = (input: {
 
     const stateRef = yield* SubscriptionRef.make<ClientState>({
       ...emptyClientState,
-      confirmedRowsPerPairKey: new Map(
-        storedViewAudiences.map((stored) => [
-          pairKey(stored),
-          { encodedRowPerId: new Map(stored.syncedRows.map(({ id, row }) => [id, row])), cursor: stored.cursor },
-        ]),
+      confirmedRowsPerPairKey: HashMap.fromIterable(
+        storedViewAudiences.map(
+          (stored) =>
+            [
+              pairKey(stored),
+              { encodedRowPerId: new Map(stored.syncedRows.map(({ id, row }) => [id, row])), cursor: stored.cursor },
+            ] as const,
+        ),
       ),
     })
 
@@ -153,7 +166,10 @@ const openSyncClient = (input: {
             syncRowStore.saveRowsChange({
               viewName: rowsFrame.viewName,
               audienceKey: rowsFrame.audienceKey,
-              cursor: nextState.confirmedRowsPerPairKey.get(pairKey(rowsFrame))?.cursor ?? Option.none(),
+              cursor: Option.flatMap(
+                HashMap.get(nextState.confirmedRowsPerPairKey, pairKey(rowsFrame)),
+                (confirmedRows) => confirmedRows.cursor,
+              ),
               resets: rowsFrame.resets,
               changed: rowsFrame.changed,
               removedIds: rowsFrame.removedIds,
@@ -267,28 +283,33 @@ const openSyncClient = (input: {
 
     yield* Effect.forkScoped(
       SubscriptionRef.changes(stateRef).pipe(
-        Stream.map((state) => JSON.stringify(ownTabState(state))),
-        Stream.changes,
+        Stream.map(ownTabState),
+        Stream.changesWith(isSameTabState),
         Stream.runForEach(() => postOwnTabState),
       ),
     )
 
     const watchedKeys = watchedKeysInAllTabs
 
+    const connectUntilStreamEnds = Effect.gen(function* () {
+      const state = yield* SubscriptionRef.get(stateRef)
+      const watchedAudienceKeys = watchedKeys(state)
+
+      yield* Ref.set(connectedKeysRef, watchedAudienceKeys)
+
+      const appliedMessageCount = yield* openStream(
+        requestForState({ clientId, state, watchedAudienceKeys, views }),
+      ).pipe(
+        Stream.mapEffect(applyMessage),
+        Stream.runCount,
+        Effect.catchCause((cause) => Effect.as(Effect.logWarning("rowcast: the sync stream ended", cause), 0)),
+      )
+
+      if (appliedMessageCount === 0) return yield* new SyncStreamEndedEarly()
+    })
+
     const runConnection = Effect.forever(
-      Effect.gen(function* () {
-        const state = yield* SubscriptionRef.get(stateRef)
-        const watchedAudienceKeys = watchedKeys(state)
-
-        yield* Ref.set(connectedKeysRef, watchedAudienceKeys)
-
-        yield* Stream.runForEach(
-          openStream(requestForState({ clientId, state, watchedAudienceKeys, views })),
-          applyMessage,
-        ).pipe(Effect.catchCause((cause) => Effect.logWarning("rowcast: the sync stream ended", cause)))
-
-        yield* Effect.sleep(reconnectDelay)
-      }),
+      Effect.andThen(Effect.retry(connectUntilStreamEnds, reconnectSchedule), Effect.sleep(reconnectDelay)),
     )
 
     const hasUnconnectedKey = (state: ClientState) =>
@@ -320,20 +341,21 @@ const openSyncClient = (input: {
       ),
     )
 
-    const changeWatchCount = (audienceKey: string, countChange: number) =>
+    const setWatched = (audienceKey: string, isWatched: boolean) =>
       SubscriptionRef.update(stateRef, (state) => {
-        const watchCountPerAudienceKey = new Map(state.watchCountPerAudienceKey)
-        const watchCount = (watchCountPerAudienceKey.get(audienceKey) ?? 0) + countChange
-
-        if (watchCount > 0) watchCountPerAudienceKey.set(audienceKey, watchCount)
-        else watchCountPerAudienceKey.delete(audienceKey)
+        const otherWatchedKeys = state.watchedAudienceKeys.filter((watchedKey) => watchedKey !== audienceKey)
 
         return {
           ...state,
-          watchCountPerAudienceKey,
+          watchedAudienceKeys: isWatched ? [...otherWatchedKeys, audienceKey] : otherWatchedKeys,
           refusedAudienceKeys: state.refusedAudienceKeys.filter((refusedKey) => refusedKey !== audienceKey),
         }
       })
+
+    const watchedAudiences = yield* RcMap.make({
+      lookup: (audienceKey: string) =>
+        Effect.acquireRelease(setWatched(audienceKey, true), () => setWatched(audienceKey, false)),
+    })
 
     const watchRowPerId = <Name extends string, Audience extends AnyAudienceClass, Row>(
       syncedView: SyncedView<Name, Audience, Row>,
@@ -350,7 +372,10 @@ const openSyncClient = (input: {
             return yield* new WatchRefused({ audienceKey: audience.key })
           }
 
-          const confirmedRows = state.confirmedRowsPerPairKey.get(watchedPairKey) ?? emptyConfirmedRows
+          const confirmedRows = Option.getOrElse(
+            HashMap.get(state.confirmedRowsPerPairKey, watchedPairKey),
+            () => emptyConfirmedRows,
+          )
 
           const confirmedRowPerId = new Map(
             yield* Effect.forEach([...confirmedRows.encodedRowPerId.entries()], ([id, encodedRow]) => {
@@ -385,11 +410,13 @@ const openSyncClient = (input: {
       const rowStates = SubscriptionRef.changes(stateRef).pipe(
         Stream.filter(
           (state) =>
-            state.confirmedRowsPerPairKey.has(watchedPairKey) || state.refusedAudienceKeys.includes(audience.key),
+            HashMap.has(state.confirmedRowsPerPairKey, watchedPairKey) ||
+            state.refusedAudienceKeys.includes(audience.key),
         ),
         Stream.changesWith(
           (first, second) =>
-            first.confirmedRowsPerPairKey.get(watchedPairKey) === second.confirmedRowsPerPairKey.get(watchedPairKey) &&
+            Option.getOrUndefined(HashMap.get(first.confirmedRowsPerPairKey, watchedPairKey)) ===
+              Option.getOrUndefined(HashMap.get(second.confirmedRowsPerPairKey, watchedPairKey)) &&
             first.pendingWrites === second.pendingWrites &&
             first.refusedAudienceKeys === second.refusedAudienceKeys,
         ),
@@ -398,12 +425,7 @@ const openSyncClient = (input: {
 
       if (syncedView.audience.syncMode === "eager") return rowStates
 
-      return Stream.unwrap(
-        Effect.as(
-          Effect.acquireRelease(changeWatchCount(audience.key, 1), () => changeWatchCount(audience.key, -1)),
-          rowStates,
-        ),
-      )
+      return Stream.unwrap(Effect.as(RcMap.get(watchedAudiences, audience.key), rowStates))
     }
 
     const service: SyncClientService = {

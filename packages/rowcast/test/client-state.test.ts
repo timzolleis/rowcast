@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest"
-import { Option } from "effect"
+import { HashMap, Option } from "effect"
 import { emptyClientState, pairKey, requestForState, stateAfterMessage } from "../src/client/client-state.ts"
 import type { ClientState, ClientView } from "../src/client/client-state.ts"
 import { RowsFrame, SyncedRow, WritesFinished } from "../src/sync-message.ts"
@@ -16,11 +16,11 @@ const storedRows = (cursor: number) => ({ encodedRowPerId: new Map(), cursor: Op
 
 const movingDocumentState: ClientState = {
   ...emptyClientState,
-  confirmedRowsPerPairKey: new Map([
+  confirmedRowsPerPairKey: HashMap.make(
     [pairKey(documentsInBatch("stored")), storedRows(4)],
     [pairKey(documentsInBatch("watched")), storedRows(7)],
-  ]),
-  watchCountPerAudienceKey: new Map([["Batch:watched", 1]]),
+  ),
+  watchedAudienceKeys: ["Batch:watched"],
   pendingWrites: [
     {
       writeId: "write_1",
@@ -56,10 +56,7 @@ it("a write settles without a frame for a stored audience nobody watches", () =>
 it("a write waits for every audience it touched that is watched", () => {
   const bothWatchedState: ClientState = {
     ...movingDocumentState,
-    watchCountPerAudienceKey: new Map([
-      ["Batch:watched", 1],
-      ["Batch:stored", 1],
-    ]),
+    watchedAudienceKeys: ["Batch:watched", "Batch:stored"],
   }
 
   const finishedState = stateAfterMessage({ state: bothWatchedState, message: writeFinishedInBothBatches, views })

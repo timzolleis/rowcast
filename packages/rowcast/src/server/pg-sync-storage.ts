@@ -76,9 +76,9 @@ const createTables = Effect.gen(function* () {
   )`
 }).pipe(Effect.orDie)
 
-const viewAudienceKeyOrder = Order.mapInput(
-  Order.String,
-  ({ viewName, audienceKey }: ViewAudienceKey) => `${viewName}\u0000${audienceKey}`,
+const viewAudienceKeyOrder = Order.combine(
+  Order.mapInput(Order.String, (viewAudienceKey: ViewAudienceKey) => viewAudienceKey.viewName),
+  Order.mapInput(Order.String, (viewAudienceKey: ViewAudienceKey) => viewAudienceKey.audienceKey),
 )
 
 const layer = Layer.effect(

@@ -1,7 +1,7 @@
 import { PgClient } from "@effect/sql-pg"
 import type { PgConnection } from "@effect/sql-pg"
 import { Deferred, Effect, Layer, Option, PubSub, Queue, Schedule, Schema } from "effect"
-import { everyStreamWakeKey, SyncWake } from "./sync-wake.ts"
+import { everyStreamWakeKey, SyncWake, SyncWakeKey } from "./sync-wake.ts"
 
 const wakeChannel = "rowcast_sync_wake"
 const payloadByteLimit = 7999
@@ -11,11 +11,11 @@ const notifyRetrySchedule = Schedule.exponential("50 millis")
 
 const WakeNotification = Schema.Struct({
   senderId: Schema.String,
-  wakeKeys: Schema.Array(Schema.String),
+  wakeKeys: Schema.Array(SyncWakeKey),
 })
 
 const WakeNotificationJson = Schema.fromJsonString(WakeNotification)
-const WakeKeyJson = Schema.fromJsonString(Schema.String)
+const WakeKeyJson = Schema.fromJsonString(SyncWakeKey)
 
 const encodeWakeNotification = Schema.encodeSync(WakeNotificationJson)
 const decodeWakeNotification = Schema.decodeUnknownOption(WakeNotificationJson)
@@ -24,10 +24,10 @@ const utf8Encoder = new TextEncoder()
 
 const utf8ByteLength = (text: string) => utf8Encoder.encode(text).length
 
-const wakePayloads = (senderId: string, wakeKeys: ReadonlyArray<string>): ReadonlyArray<string> => {
+const wakePayloads = (senderId: string, wakeKeys: ReadonlyArray<SyncWakeKey>): ReadonlyArray<string> => {
   const emptyPayloadBytes = utf8ByteLength(encodeWakeNotification({ senderId, wakeKeys: [] }))
-  const listedKeyBytes = (wakeKey: string) => utf8ByteLength(encodeWakeKey(wakeKey)) + 1
-  const wakeKeyChunks: Array<Array<string>> = []
+  const listedKeyBytes = (wakeKey: SyncWakeKey) => utf8ByteLength(encodeWakeKey(wakeKey)) + 1
+  const wakeKeyChunks: Array<Array<SyncWakeKey>> = []
   let chunkBytes = emptyPayloadBytes
 
   for (const wakeKey of wakeKeys) {
@@ -52,7 +52,7 @@ const layer = Layer.effect(
   SyncWake,
   Effect.gen(function* () {
     const pgClient = yield* PgClient.PgClient
-    const localWakeKeys = yield* PubSub.unbounded<string>()
+    const localWakeKeys = yield* PubSub.unbounded<SyncWakeKey>()
     const listening = yield* Deferred.make<void>()
     const senderId = crypto.randomUUID()
 
@@ -85,7 +85,7 @@ const layer = Layer.effect(
 
     yield* Deferred.await(listening)
 
-    const notifyOtherServers = (wakeKeys: ReadonlyArray<string>) =>
+    const notifyOtherServers = (wakeKeys: ReadonlyArray<SyncWakeKey>) =>
       Effect.forEach(wakePayloads(senderId, wakeKeys), (payload) => pgClient.notify(wakeChannel, payload), {
         discard: true,
       }).pipe(
