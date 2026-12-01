@@ -259,8 +259,9 @@ const SyncLeaderLayer = SyncLeader.layerBrowser("app-sync")
 ```
 
 - One tab holds the stream and writes the store. The other tabs read the changed rows from the store when it tells them.
-- A tab's watches and writes go through that tab's stream; when it closes, another tab takes over.
-- It needs a store all tabs share, so use it with the IndexedDB store and the same name.
+- What the other tabs watch, and the writes they wait on, go through the one stream. When the tab that holds it closes, another tab takes over.
+- It needs a store all tabs share, so use it with the IndexedDB store and the same name; with the memory store the client refuses to start. A store of your own must have committed a change, visible to other tabs, before `saveRowsChange` returns.
+- Where the browser has no Web Locks, every tab opens its own stream.
 - Without it, every tab opens its own stream.
 
 ### 2. Watch rows

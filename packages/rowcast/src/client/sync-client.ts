@@ -42,6 +42,8 @@ export class SyncRpcMissing extends Data.TaggedError("SyncRpcMissing")<{ readonl
 
 export class SyncEndpointMissing extends Data.TaggedError("SyncEndpointMissing")<{ readonly syncName: string }> {}
 
+export class SyncRowStoreNotShared extends Data.TaggedError("SyncRowStoreNotShared")<{ readonly fix: string }> {}
+
 export class WatchRefused extends Data.TaggedError("WatchRefused")<{ readonly audienceKey: string }> {}
 
 export type OptimisticRows<Row, Audience> = {
@@ -85,6 +87,16 @@ const openSyncClient = (input: {
 
     const syncLeader = yield* SyncLeader
     const clientScope = yield* Effect.scope
+
+    if (syncLeader.sharesStream && !syncRowStore.isSharedBetweenTabs) {
+      return yield* Effect.die(
+        new SyncRowStoreNotShared({
+          fix: "SyncLeader.layerBrowser needs a row store all tabs share: use layerIndexedDbSyncRowStore with the same name.",
+        }),
+      )
+    }
+
+    const connectedKeysRef = yield* Ref.make<ReadonlyArray<string>>([])
     const clientId = yield* syncRowStore.claimClientId(crypto.randomUUID())
 
     const storedViewAudiences = yield* syncRowStore.loadViewAudiences
@@ -115,6 +127,11 @@ const openSyncClient = (input: {
             }),
           ),
           Match.tag("AudienceDropped", (audienceDropped) => syncRowStore.deleteViewAudience(audienceDropped)),
+          Match.tag("AudienceRefused", (audienceRefused) =>
+            Ref.update(connectedKeysRef, (connectedKeys) =>
+              connectedKeys.filter((connectedKey) => connectedKey !== audienceRefused.audienceKey),
+            ),
+          ),
           Match.orElse(() => Effect.void),
         )
 
@@ -181,10 +198,20 @@ const openSyncClient = (input: {
             SubscriptionRef.update(stateRef, (state) => stateAfterMessage({ state, message, views })),
           TabStateChanged: (tabStateChanged) =>
             Effect.gen(function* () {
-              const isKnownTab = (yield* SubscriptionRef.get(stateRef)).otherTabStates.has(tabStateChanged.tabId)
+              const stateBefore = yield* SubscriptionRef.get(stateRef)
+              const isKnownTab = stateBefore.otherTabStates.has(tabStateChanged.tabId)
+              const keysWatchedBefore = stateBefore.otherTabStates.get(tabStateChanged.tabId)?.watchedAudienceKeys ?? []
+
+              const refusedKeysWatchedAgain = tabStateChanged.watchedAudienceKeys.filter(
+                (watchedKey) =>
+                  !keysWatchedBefore.includes(watchedKey) && stateBefore.refusedAudienceKeys.includes(watchedKey),
+              )
 
               yield* SubscriptionRef.update(stateRef, (state) => ({
                 ...state,
+                refusedAudienceKeys: state.refusedAudienceKeys.filter(
+                  (refusedKey) => !refusedKeysWatchedAgain.includes(refusedKey),
+                ),
                 otherTabStates: new Map(state.otherTabStates).set(tabStateChanged.tabId, {
                   watchedAudienceKeys: tabStateChanged.watchedAudienceKeys,
                   unconfirmedWriteIds: tabStateChanged.unconfirmedWriteIds,
@@ -197,7 +224,13 @@ const openSyncClient = (input: {
         }),
       )
 
-    yield* Effect.forkScoped(Stream.runForEach(syncLeader.tabMessages, applyTabMessage))
+    yield* Effect.forkScoped(
+      Stream.runForEach(syncLeader.tabMessages, (tabMessage) =>
+        applyTabMessage(tabMessage).pipe(
+          Effect.catchCause((cause) => Effect.logWarning("rowcast: a message from another tab failed", cause)),
+        ),
+      ),
+    )
 
     yield* Effect.forkScoped(
       SubscriptionRef.changes(stateRef).pipe(
@@ -208,8 +241,6 @@ const openSyncClient = (input: {
     )
 
     const watchedKeys = watchedKeysInAllTabs
-
-    const connectedKeysRef = yield* Ref.make<ReadonlyArray<string>>([])
 
     const runConnection = Effect.forever(
       Effect.gen(function* () {
@@ -229,7 +260,9 @@ const openSyncClient = (input: {
 
     const hasUnconnectedKey = (state: ClientState) =>
       Effect.map(Ref.get(connectedKeysRef), (connectedKeys) =>
-        watchedKeys(state).some((watchedKey) => !connectedKeys.includes(watchedKey)),
+        watchedKeys(state).some(
+          (watchedKey) => !connectedKeys.includes(watchedKey) && !state.refusedAudienceKeys.includes(watchedKey),
+        ),
       )
 
     const superviseConnection = Effect.forever(

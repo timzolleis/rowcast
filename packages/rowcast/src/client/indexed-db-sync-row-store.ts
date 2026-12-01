@@ -73,6 +73,7 @@ export const layerIndexedDb = (databaseName: string) =>
       const decodeRowRecords = Schema.decodeUnknownEffect(Schema.Array(StoredRowRecord))
 
       return SyncRowStore.of({
+        isSharedBetweenTabs: true,
         claimClientId: (candidateClientId) =>
           Effect.callback<string>((resume) => {
             const transaction = database.transaction(metaStoreName, "readwrite")

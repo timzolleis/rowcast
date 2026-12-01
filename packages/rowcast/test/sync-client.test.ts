@@ -384,9 +384,73 @@ clientTest(
     const seenStates = yield* takeUntil(documentStates, (documents) => documents.length === 1)
 
     expect(seenStates.at(-1)).toEqual([{ documentId: "document_1", text: "Invoice" }])
+    expect(yield* Ref.get(streamOpenCount)).toBe(2)
 
     yield* followerTab.closeTab
     yield* leaderTab.closeTab
+  }),
+)
+
+clientTest(
+  "an on-demand audience refused in the first tab is refused again when the second tab watches it",
+  Effect.gen(function* () {
+    const streamOpenCount = yield* Ref.make(0)
+    const leaderTab = yield* openTab({ browserName: "follower-refused", streamOpenCount })
+    const followerTab = yield* openTab({ browserName: "follower-refused", streamOpenCount })
+    const refusedBatch = BatchAudience.make({ batchId: "batch_2" })
+    const leaderStates = yield* collectRowStates(leaderTab.syncClient.watch(Documents, refusedBatch))
+
+    yield* Effect.flip(takeUntil(leaderStates, () => false))
+
+    const followerStates = yield* collectRowStates(followerTab.syncClient.watch(Documents, refusedBatch))
+    const watchError = yield* Effect.flip(takeUntil(followerStates, () => false))
+
+    expect(watchError).toMatchObject({ audienceKey: "Batch:batch_2" })
+
+    yield* followerTab.closeTab
+    yield* leaderTab.closeTab
+  }),
+)
+
+clientTest(
+  "the tab that takes over keeps syncing the on-demand audience it watches",
+  Effect.gen(function* () {
+    const appStore = yield* AppStore
+    const streamOpenCount = yield* Ref.make(0)
+    const leaderTab = yield* openTab({ browserName: "takeover-watch", streamOpenCount })
+    const followerTab = yield* openTab({ browserName: "takeover-watch", streamOpenCount })
+
+    const documentStates = yield* collectRowStates(
+      followerTab.syncClient.watch(Documents, BatchAudience.make({ batchId: "batch_1" })),
+    )
+
+    yield* takeUntil(documentStates, (documents) => documents.length === 0)
+    yield* leaderTab.closeTab
+    yield* Ref.set(appStore.documents, [{ batchId: "batch_1", documentId: "document_1", text: "Invoice" }])
+    yield* AppSync.publish(
+      Documents.changed({ audience: BatchAudience.make({ batchId: "batch_1" }), ids: ["document_1"] }),
+    )
+
+    const seenStates = yield* takeUntil(documentStates, (documents) => documents.length === 1)
+
+    expect(seenStates.at(-1)).toEqual([{ documentId: "document_1", text: "Invoice" }])
+
+    yield* followerTab.closeTab
+  }),
+)
+
+it.live("a shared stream with a row store that is not shared between tabs is refused", () =>
+  Effect.gen(function* () {
+    const clientExit = yield* Effect.service(AppSyncClient).pipe(
+      Effect.provide(
+        AppSyncClient.layer(() => Stream.never).pipe(
+          Layer.provide(Layer.mergeAll(SyncRowStore.layerMemory, SyncLeader.layerBrowser("not-shared"))),
+        ),
+      ),
+      Effect.exit,
+    )
+
+    expect(Exit.isFailure(clientExit)).toBe(true)
   }),
 )
 

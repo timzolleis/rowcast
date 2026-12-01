@@ -21,6 +21,7 @@ export type StoredRowsChange = {
 export class SyncRowStore extends Context.Service<
   SyncRowStore,
   {
+    readonly isSharedBetweenTabs: boolean
     claimClientId(candidateClientId: string): Effect.Effect<string>
     readonly loadViewAudiences: Effect.Effect<ReadonlyArray<StoredViewAudience>>
     loadRows(input: {
@@ -43,6 +44,7 @@ export class SyncRowStore extends Context.Service<
           stored.viewName === viewAudience.viewName && stored.audienceKey === viewAudience.audienceKey
 
       return SyncRowStore.of({
+        isSharedBetweenTabs: false,
         claimClientId: (candidateClientId) =>
           Ref.modify(clientIdRef, (storedClientId) => {
             const clientId = Option.getOrElse(storedClientId, () => candidateClientId)
