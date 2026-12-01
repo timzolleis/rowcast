@@ -1,0 +1,278 @@
+# rowcast
+
+> For [Effect](https://effect.website). Design draft: the API below is decided, most of it is not built yet. See [Status](#status).
+
+Live rows on the client, from views you define on the server. One stream per browser. Definitions are values, implementations are layers, and the transport and the events stay yours.
+
+## Server
+
+### 1. Define your rows
+
+```ts
+export class Note extends Schema.Class<Note>("Note")({
+  noteId: NoteId,
+  title: Schema.String,
+  updatedAt: Schema.DateTimeUtc,
+}) {}
+```
+
+### 2. Define your audiences
+
+An audience is a group of clients that get the same rows.
+
+```ts
+export class OrganizationAudience extends Audience.Service<OrganizationAudience, { requires: CurrentUser }>()(
+  "Organization",
+  {
+    key: { organizationId: OrganizationId },
+    syncMode: "eager",
+  },
+) {}
+
+export class BatchAudience extends Audience.Service<BatchAudience, { requires: CurrentUser }>()("Batch", {
+  key: { batchId: BatchId },
+  syncMode: "on-demand",
+}) {}
+```
+
+- `eager`: synced as soon as the client connects.
+- `on-demand`: synced while the client watches it.
+- `requires`: what the stream needs per connection. Your transport middleware provides it.
+- `Audience.Public`: everyone.
+
+### 3. Define your views
+
+```ts
+export const Notes = SyncedView.make("Notes", {
+  audience: OrganizationAudience,
+  row: Note,
+  id: (note) => note.noteId,
+})
+
+export const Documents = SyncedView.make("Documents", {
+  audience: BatchAudience,
+  row: Document,
+  id: (document) => document.documentId,
+})
+```
+
+### 4. Compose
+
+```ts
+export const AppSync = Rowcast.make("AppSync").add(Notes).add(Documents)
+```
+
+Steps 1 to 4 are plain definitions in a shared package. The client imports them.
+
+### 5. Implement the audiences
+
+An `eager` audience lists what the user holds:
+
+```ts
+export const OrganizationAudienceLive = OrganizationAudience.toLayer(
+  Effect.gen(function* () {
+    const memberRepository = yield* MemberRepository
+
+    return {
+      list: Effect.gen(function* () {
+        const currentUser = yield* CurrentUser
+        const members = yield* memberRepository.listForUser(currentUser.userId)
+
+        return members.map(({ organizationId }) => OrganizationAudience.make({ organizationId }))
+      }),
+      refreshOn: [MemberAddedEvent, MemberRemovedEvent],
+    }
+  }),
+)
+```
+
+An `on-demand` audience checks the one the client asked to watch:
+
+```ts
+export const BatchAudienceLive = BatchAudience.toLayer(
+  Effect.gen(function* () {
+    const batchRepository = yield* BatchRepository
+
+    return {
+      ensureAccess: (batchAudience) =>
+        Effect.gen(function* () {
+          const currentUser = yield* CurrentUser
+
+          yield* batchRepository.requireReadable(batchAudience.batchId, currentUser)
+        }),
+    }
+  }),
+)
+```
+
+`ensureAccess` fails to refuse.
+
+### 6. Implement the views
+
+One view, one layer: how to read rows, and which rows an event touched.
+
+```ts
+export const NotesLive = Notes.toLayer(
+  Effect.gen(function* () {
+    const noteViews = yield* NoteViews
+
+    return {
+      list: ({ audience, selection }) => noteViews.list(audience.organizationId, selection),
+      changes: [
+        Notes.changedOn(NoteWrittenEvent, (event) => ({
+          audience: OrganizationAudience.make({ organizationId: event.organizationId }),
+          ids: [event.noteId],
+        })),
+      ],
+    }
+  }),
+)
+```
+
+- `selection` is "these ids" or "the next page". Pass it to your query.
+- `Notes.changedOn` only accepts the view's own audience.
+- A row that moves returns both audiences.
+- A deleted row is one that `list` no longer returns.
+
+### 7. Mount it on your transport
+
+Effect RPC:
+
+```ts
+const AppRpcs = RpcGroup.make(RenameNote, DeleteNote, AppSync.rpc)
+  .middleware(SessionMiddleware)
+  .middleware(WriteConfirmationMiddleware.Rpc)
+
+const AppRpcsLive = AppRpcs.toLayer({
+  RenameNote: renameNote,
+  DeleteNote: deleteNote,
+  AppSync: AppSync.stream,
+}).pipe(Layer.provide(WriteConfirmationMiddleware.layerRpc))
+```
+
+HttpApi with SSE:
+
+```ts
+const NotesGroup = HttpApiGroup.make("notes")
+  .add(AppSync.endpoint("/sync"))
+  .middleware(SessionMiddleware)
+  .middleware(WriteConfirmationMiddleware.HttpApi)
+
+handlers.handle("AppSync", ({ payload }) => AppSync.stream(payload))
+
+const NotesGroupLive = handlers.pipe(Layer.provide(WriteConfirmationMiddleware.layerHttpApi))
+```
+
+`WriteConfirmationMiddleware` ties each write to the client that made it, so that client's optimistic rows get confirmed. Like every Effect middleware it is a definition you add to the group and a layer you provide.
+
+| Helper                    | Is                       | Use                      |
+| ------------------------- | ------------------------ | ------------------------ |
+| `AppSync.stream(cursors)` | a `Stream`               | any transport            |
+| `AppSync.rpc`             | a streaming `Rpc`        | add to an `RpcGroup`     |
+| `AppSync.endpoint(path)`  | an SSE `HttpApiEndpoint` | add to an `HttpApiGroup` |
+
+### 8. Tell sync about your writes
+
+Give it storage, once:
+
+```ts
+const SyncStorageLive = SyncStorage.layerPg
+```
+
+It uses your `SqlClient`, so it joins your transactions.
+
+Then hand it your events where you already append them, once:
+
+```ts
+const DomainEventsLive = DomainEvents.layer({ onAppend: [AppSync.publish] })
+```
+
+That is all. Use cases and repositories never import the library.
+
+No events in your app? Publish the change itself after the write:
+
+```ts
+yield * AppSync.publish(Notes.changed({ audience, ids: [noteId] }))
+```
+
+## Client
+
+### 1. Create the client
+
+```ts
+export class AppSyncClient extends SyncClient.Service<AppSyncClient>()("AppSyncClient", {
+  sync: AppSync,
+}) {}
+
+const AppSyncClientLive = AppSyncClient.layerRpc(AppRpcs).pipe(
+  Layer.provide(SyncRowStore.layerIndexedDb),
+  Layer.provide(SyncLeader.layerWebLocks),
+)
+```
+
+- `layerHttpApi(AppApi)` for HttpApi.
+- `layer(AppSync.stream)` for tests without a network.
+
+### 2. Watch rows
+
+```ts
+const notes = syncClient.watch(Notes, OrganizationAudience.make({ organizationId }))
+const documents = syncClient.watch(Documents, BatchAudience.make({ batchId }))
+```
+
+- Each is a `Stream<ReadonlyArray<Row>>`: the current rows, then each new state.
+- Watching an `on-demand` audience starts syncing it; ending the stream stops.
+- Two watchers of one audience share it.
+
+### 3. Write with optimistic rows
+
+```ts
+const renameNote = syncClient.action(Notes, {
+  optimistic: ({ noteId, title }, notes) => notes.update(noteId, (note) => ({ ...note, title })),
+  send: ({ noteId, title }) => rpcClient.RenameNote({ noteId, title }),
+})
+```
+
+Each write gets an id. The optimistic row stays until the stream says that write is in, or `send` fails.
+
+### 4. Use it in your UI
+
+Adapters for TanStack DB, `Atom`, Effect UI and plain React.
+
+## How it works
+
+- `publish` records "row X changed for audience Y" in your transaction.
+- After commit, each change gets a version number, in commit order.
+- Many writes to one row leave one entry.
+- The stream reads entries after the client's cursor, then reads the rows as they are now.
+- First load pages through `list`, then follows the entries.
+- A write carries an id from the client; the stream confirms it in the same frame as its rows.
+- Watching a new audience restarts the stream: at once for the first, batched for the next ones.
+
+## Status
+
+Built and tested (`packages/rowcast/src/server`):
+
+- `SyncStorage`, the storage port.
+- `PgSyncStorage`, its Postgres adapter: versions assigned after commit, write confirmations, leftovers, retention.
+
+Not built: audiences, views, `Rowcast.make`, `publish`, the stream, the transport helpers, the write confirmation middleware, the client and its adapters, the demo.
+
+Not designed:
+
+- Storage for stacks without Effect's `SqlClient` (Drizzle or Prisma used directly).
+- The exact shape of `action`.
+
+## Development
+
+```sh
+pnpm install
+pnpm check
+pnpm test
+```
+
+One test needs a real Postgres, because it runs transactions at the same time. It is skipped unless `SYNC_TEST_POSTGRES_URL` points at a server where it may create and drop a database:
+
+```sh
+SYNC_TEST_POSTGRES_URL=postgres://user:password@localhost:5432/postgres pnpm test
+```

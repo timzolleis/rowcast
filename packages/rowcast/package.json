@@ -1,0 +1,23 @@
+{
+  "name": "rowcast",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@effect/sql-pg": "4.1.7",
+    "@effect/sql-pglite": "4.1.7",
+    "@effect/vitest": "4.1.7",
+    "@electric-sql/pglite": "0.5.13",
+    "@types/node": "^26.6.3",
+    "@types/pg": "^8.11.10",
+    "effect": "4.1.7",
+    "pg": "8.23.1",
+    "vitest": "5.0.5"
+  },
+  "peerDependencies": {
+    "effect": "^4.1.7"
+  }
+}

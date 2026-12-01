@@ -1,0 +1,27 @@
+{
+  "name": "rowcast-monorepo",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "pnpm lint && pnpm format:check && pnpm typecheck",
+    "lint": "OXLINT_TSGOLINT_PATH=$(tsrslint-path) oxlint --type-aware",
+    "format": "oxfmt",
+    "format:check": "oxfmt --check",
+    "typecheck": "effect-tsgo tsrs -b",
+    "test": "pnpm -r --workspace-concurrency=1 test",
+    "prepare": "effect-tsgo patch --typescript"
+  },
+  "devDependencies": {
+    "@effect/tsgo": "0.63.0",
+    "@maschwenk/tsrslint": "0.1.6",
+    "@oxlint/plugins": "1.90.0",
+    "effect": "4.1.7",
+    "oxfmt": "^0.75.0",
+    "oxlint": "1.90.0",
+    "typescript": "7.0.2"
+  },
+  "engines": {
+    "node": ">=26"
+  },
+  "packageManager": "pnpm@12.9.1"
+}

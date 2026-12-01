@@ -1,0 +1,253 @@
+import { PgliteClient } from "@effect/sql-pglite"
+import { expect, layer } from "@effect/vitest"
+import { Data, Duration, Effect, Layer, Option } from "effect"
+import { SqlClient } from "effect/sql"
+import { TestClock } from "effect/testing"
+import { PgSyncStorage } from "../src/server/pg-sync-storage.ts"
+import { SyncStorage } from "../src/server/sync-storage.ts"
+import type { ClientWrite } from "../src/server/sync-storage.ts"
+import { firstSyncVersion, SyncVersion } from "../src/server/sync-version.ts"
+
+class WriteRolledBack extends Data.TaggedError("WriteRolledBack")<{}> {}
+
+const notesForOrganizationOne = { view: { name: "Notes" }, audience: { key: "org_1" } }
+const membersForOrganizationOne = { view: { name: "Members" }, audience: { key: "org_1" } }
+const clientId = "client_1"
+
+const TestLayer = PgSyncStorage.layer.pipe(Layer.provideMerge(PgliteClient.layer()))
+
+const reset = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient
+
+  yield* PgSyncStorage.createTables
+
+  yield* sql`truncate sync_pending_changes, sync_version_counters, sync_row_versions, sync_write_rows,
+    sync_finished_writes`.pipe(Effect.orDie)
+})
+
+const recordNoteChanges = (input: { readonly ids: ReadonlyArray<string>; readonly writeId: Option.Option<string> }) =>
+  Effect.gen(function* () {
+    const syncStorage = yield* SyncStorage
+
+    yield* syncStorage.recordChanges({
+      changes: [{ ...notesForOrganizationOne, ids: input.ids }],
+      clientWrite: Option.map(input.writeId, (writeId): ClientWrite => ({ clientId, writeId })),
+    })
+  })
+
+const listNoteVersions = (input: { readonly cursor: number; readonly limit: number }) =>
+  Effect.gen(function* () {
+    const syncStorage = yield* SyncStorage
+
+    return yield* syncStorage.listRowVersionsAfter({
+      ...notesForOrganizationOne,
+      cursor: SyncVersion.make(input.cursor),
+      limit: input.limit,
+    })
+  })
+
+const listConfirmedNoteWriteIds = (input: { readonly cursor: number; readonly frameCursor: number }) =>
+  Effect.gen(function* () {
+    const syncStorage = yield* SyncStorage
+
+    return yield* syncStorage.listConfirmedWriteIds({
+      ...notesForOrganizationOne,
+      clientId,
+      cursor: SyncVersion.make(input.cursor),
+      frameCursor: SyncVersion.make(input.frameCursor),
+    })
+  })
+
+layer(TestLayer)("PgSyncStorage", (it) => {
+  it.effect("a view and audience without changes is at the first version", () =>
+    Effect.gen(function* () {
+      yield* reset
+
+      const syncStorage = yield* SyncStorage
+
+      expect(yield* syncStorage.getLatestVersion(notesForOrganizationOne)).toBe(firstSyncVersion)
+      expect(yield* listNoteVersions({ cursor: 0, limit: 10 })).toEqual([])
+    }),
+  )
+
+  it.effect("each changed row gets the next version", () =>
+    Effect.gen(function* () {
+      yield* reset
+      yield* recordNoteChanges({ ids: ["note_1", "note_2"], writeId: Option.none() })
+      yield* recordNoteChanges({ ids: ["note_3"], writeId: Option.none() })
+
+      const syncStorage = yield* SyncStorage
+
+      expect(yield* listNoteVersions({ cursor: 0, limit: 10 })).toEqual([
+        { rowId: "note_1", version: 1 },
+        { rowId: "note_2", version: 2 },
+        { rowId: "note_3", version: 3 },
+      ])
+      expect(yield* listNoteVersions({ cursor: 2, limit: 10 })).toEqual([{ rowId: "note_3", version: 3 }])
+      expect(yield* syncStorage.getLatestVersion(notesForOrganizationOne)).toBe(3)
+    }),
+  )
+
+  it.effect("a row changed five times has one version, the newest", () =>
+    Effect.gen(function* () {
+      yield* reset
+
+      yield* Effect.forEach([1, 2, 3, 4, 5], () => recordNoteChanges({ ids: ["note_1"], writeId: Option.none() }), {
+        discard: true,
+      })
+
+      expect(yield* listNoteVersions({ cursor: 0, limit: 10 })).toEqual([{ rowId: "note_1", version: 5 }])
+    }),
+  )
+
+  it.effect("each view and audience counts its own versions", () =>
+    Effect.gen(function* () {
+      yield* reset
+
+      const syncStorage = yield* SyncStorage
+
+      yield* syncStorage.recordChanges({
+        changes: [
+          { ...notesForOrganizationOne, ids: ["note_1"] },
+          { ...membersForOrganizationOne, ids: ["member_1", "member_2"] },
+        ],
+        clientWrite: Option.none(),
+      })
+
+      expect(yield* syncStorage.getLatestVersion(notesForOrganizationOne)).toBe(1)
+      expect(yield* syncStorage.getLatestVersion(membersForOrganizationOne)).toBe(2)
+    }),
+  )
+
+  it.effect("changes in a transaction get their versions when it commits", () =>
+    Effect.gen(function* () {
+      yield* reset
+
+      const sql = yield* SqlClient.SqlClient
+
+      const versionsInsideTransaction = yield* sql.withTransaction(
+        Effect.gen(function* () {
+          yield* recordNoteChanges({ ids: ["note_1"], writeId: Option.none() })
+
+          return yield* listNoteVersions({ cursor: 0, limit: 10 })
+        }),
+      )
+
+      expect(versionsInsideTransaction).toEqual([])
+      expect(yield* listNoteVersions({ cursor: 0, limit: 10 })).toEqual([{ rowId: "note_1", version: 1 }])
+    }),
+  )
+
+  it.effect("a rolled back transaction records no change", () =>
+    Effect.gen(function* () {
+      yield* reset
+
+      const sql = yield* SqlClient.SqlClient
+      const syncStorage = yield* SyncStorage
+
+      yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            yield* recordNoteChanges({ ids: ["note_1"], writeId: Option.none() })
+
+            return yield* new WriteRolledBack()
+          }),
+        )
+        .pipe(Effect.catchTag("WriteRolledBack", () => Effect.void))
+
+      yield* syncStorage.numberLeftoverChanges
+
+      expect(yield* listNoteVersions({ cursor: 0, limit: 10 })).toEqual([])
+    }),
+  )
+
+  it.effect("a committed change whose numbering never ran is numbered as a leftover", () =>
+    Effect.gen(function* () {
+      yield* reset
+
+      const sql = yield* SqlClient.SqlClient
+      const syncStorage = yield* SyncStorage
+
+      yield* sql`insert into sync_pending_changes (view_name, audience_key, row_id)
+        values ('Notes', 'org_1', 'note_1')`.pipe(Effect.orDie)
+
+      expect(yield* listNoteVersions({ cursor: 0, limit: 10 })).toEqual([])
+
+      yield* syncStorage.numberLeftoverChanges
+
+      expect(yield* listNoteVersions({ cursor: 0, limit: 10 })).toEqual([{ rowId: "note_1", version: 1 }])
+    }),
+  )
+
+  it.effect("a write is confirmed in the frame that brings its last row", () =>
+    Effect.gen(function* () {
+      yield* reset
+      yield* recordNoteChanges({ ids: ["note_1", "note_2"], writeId: Option.some("write_1") })
+
+      expect(yield* listConfirmedNoteWriteIds({ cursor: 0, frameCursor: 1 })).toEqual([])
+      expect(yield* listConfirmedNoteWriteIds({ cursor: 1, frameCursor: 2 })).toEqual(["write_1"])
+    }),
+  )
+
+  it.effect("a confirmation follows its row when a later write moves the row", () =>
+    Effect.gen(function* () {
+      yield* reset
+      yield* recordNoteChanges({ ids: ["note_1"], writeId: Option.some("write_1") })
+      yield* recordNoteChanges({ ids: ["note_2"], writeId: Option.none() })
+      yield* recordNoteChanges({ ids: ["note_1"], writeId: Option.none() })
+
+      expect(yield* listNoteVersions({ cursor: 0, limit: 1 })).toEqual([{ rowId: "note_2", version: 2 }])
+      expect(yield* listConfirmedNoteWriteIds({ cursor: 0, frameCursor: 2 })).toEqual([])
+      expect(yield* listNoteVersions({ cursor: 2, limit: 1 })).toEqual([{ rowId: "note_1", version: 3 }])
+      expect(yield* listConfirmedNoteWriteIds({ cursor: 2, frameCursor: 3 })).toEqual(["write_1"])
+    }),
+  )
+
+  it.effect("a write is confirmed only to the client that made it", () =>
+    Effect.gen(function* () {
+      yield* reset
+
+      const syncStorage = yield* SyncStorage
+
+      yield* syncStorage.recordChanges({
+        changes: [{ ...notesForOrganizationOne, ids: ["note_1"] }],
+        clientWrite: Option.some({ clientId: "client_2", writeId: "write_9" }),
+      })
+
+      expect(yield* listConfirmedNoteWriteIds({ cursor: 0, frameCursor: 1 })).toEqual([])
+    }),
+  )
+
+  it.effect("a finished write lists the views and audiences it changed", () =>
+    Effect.gen(function* () {
+      yield* reset
+
+      const syncStorage = yield* SyncStorage
+
+      yield* recordNoteChanges({ ids: ["note_1"], writeId: Option.some("write_1") })
+      yield* syncStorage.recordFinishedWrite({ clientId, writeId: "write_1" })
+      yield* syncStorage.recordFinishedWrite({ clientId, writeId: "write_2" })
+      yield* recordNoteChanges({ ids: ["note_2"], writeId: Option.some("write_3") })
+
+      expect(yield* syncStorage.listFinishedWrites({ clientId, writeIds: ["write_1", "write_2", "write_3"] })).toEqual([
+        { writeId: "write_1", changedViewAudiences: [{ viewName: "Notes", audienceKey: "org_1" }] },
+        { writeId: "write_2", changedViewAudiences: [] },
+      ])
+    }),
+  )
+
+  it.effect("row versions older than the retention are deleted", () =>
+    Effect.gen(function* () {
+      yield* reset
+
+      const syncStorage = yield* SyncStorage
+
+      yield* recordNoteChanges({ ids: ["note_1"], writeId: Option.none() })
+      yield* TestClock.adjust("31 days")
+      yield* recordNoteChanges({ ids: ["note_2"], writeId: Option.none() })
+      yield* syncStorage.deleteRowVersionsOlderThan(Duration.days(30))
+
+      expect(yield* listNoteVersions({ cursor: 0, limit: 10 })).toEqual([{ rowId: "note_2", version: 2 }])
+    }),
+  )
+})
