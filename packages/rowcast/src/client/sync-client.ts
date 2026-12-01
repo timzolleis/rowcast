@@ -368,7 +368,7 @@ const openSyncClient = (input: {
       audience: AudienceClassValue<Audience>,
     ): Stream.Stream<ReadonlyMap<string, Row>, WatchRefused> => {
       const watchedPairKey = viewAudiencePair({ viewName: syncedView.name, audienceKey: audience.key })
-      const decodeRow = Schema.decodeUnknownEffect(syncedView.row)
+      const decodeRow = Schema.decodeUnknownEffect(Schema.toCodecJson(syncedView.row))
       const isViewRow = Schema.is(syncedView.row)
       const decodedRowPerEncodedRow = new WeakMap<object, Row>()
 

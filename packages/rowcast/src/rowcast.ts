@@ -81,7 +81,7 @@ const makeWithViews = <Name extends string, ViewService, StreamRequirements>(
   >(
     syncedView: SyncedView<AddedName, AudienceClass<AudienceSelf, AudienceName, Fields, Mode, Requires>, Row>,
   ) => {
-    const encodeRow = Schema.encodeEffect(syncedView.row)
+    const encodeRow = Schema.encodeEffect(Schema.toCodecJson(syncedView.row))
 
     const addedView: RegisteredView<
       SyncedViewService<AddedName>,
