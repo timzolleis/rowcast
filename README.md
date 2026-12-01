@@ -331,8 +331,8 @@ export class NotesQuery extends SyncedQuery.Service<NotesQuery>()("notes/NotesQu
 // in a component
 queries: { notes: { query: NotesQuery, args: ({ props }) => ({ organizationId: props.organizationId }) } }
 
-// wiring
-Layer.mergeAll(NotesQuery.layer, Query.layer()).pipe(Layer.provide(AppSyncClientLayer))
+// wiring: the mount owns the query cache; a test adds Query.layer()
+NotesQuery.layer.pipe(Layer.provide(AppSyncClientLayer))
 ```
 
 - The query stays `Initial` until the first load and fails with `WatchRefused` for a refused audience.
@@ -364,11 +364,12 @@ Built and tested (`packages/rowcast/src`):
 - `SyncWake`, which wakes open streams, with an in-memory layer for one server process.
 - `AppSync.rpc`, and `WriteConfirmationMiddleware` for RPC on both sides, tested end to end in process: a write over RPC is confirmed on the same client's stream, and a write that changes nothing is reported as finished.
 - `SyncClient.Service`, with `watch` and `action` (client steps 1 to 3), tested against the server over an in-process RPC client: rows follow writes, an optimistic row shows at once and gives way to the server's row, a failed send removes it, a write that changes nothing removes it, watching an on-demand audience loads it, a refused audience fails the watch.
-- `SyncRowStore`, the client's row store port, with a memory layer and an IndexedDB layer: a client that starts again shows the stored rows, keeps its client id and asks for changes after its cursor. The IndexedDB layer is tested against `fake-indexeddb`, not in a browser.
-- `SyncLeader.layerBrowser`: tabs share one stream through Web Locks, a `BroadcastChannel` and the shared store. Tested with two clients in one process, on Node's own Web Locks and `BroadcastChannel`, not in a browser: one stream for two tabs, a watch and an action in the second tab, and takeover when the first tab closes.
+- `SyncRowStore`, the client's row store port, with a memory layer and an IndexedDB layer: a client that starts again shows the stored rows, keeps its client id and asks for changes after its cursor. The IndexedDB layer is tested against `fake-indexeddb`, and in Chromium by the browser examples.
+- `SyncLeader.layerBrowser`: tabs share one stream through Web Locks, a `BroadcastChannel` and the shared store. Tested with two clients in one process, on Node's own Web Locks and `BroadcastChannel`, and in Chromium by the browser examples: one stream for two tabs, a watch and an action in the second tab, and takeover when the first tab closes.
 - The whole path over real HTTP: `examples/notes` has a test with two clients against one server.
 - `AppSync.endpoint(path)`, `AppSync.handleEndpoint`, `WriteConfirmationMiddleware.HttpApi` on both sides and `SyncClient.layerHttpApi`, tested over real HTTP with SSE: an action shows its optimistic row, then the server's row.
 - `syncClient.watchChanges`, `@rowcast/tanstack-db` (`syncedCollectionOptions`, `syncedAction`) and `@rowcast/effect-ui` (`SyncedQuery.Service`), each tested in Node against a client fed with hand-made frames: first load, later changes, an optimistic row, a refused audience.
+- Two browser examples on the terminal example's server, `examples/notes-tanstack-db` (React, TanStack DB) and `examples/notes-effect-ui`. Each has a Playwright check (`test:browser`, Chromium only, not part of `pnpm test`) with two tabs: a note added in one tab shows in the other, a rename too, a reload shows the rows from IndexedDB with the network blocked, one tab holds the stream, and the other takes over when it closes.
 - Compile errors, each with a test: an RPC group or an `HttpApi` that lacks the sync stream, or has a write without the write confirmation middleware, is refused by `layerRpc` and `layerHttpApi`.
 
 Not built:
@@ -378,7 +379,9 @@ Not built:
 - Access is checked when a stream opens, not again: a user who loses access keeps getting rows until the stream reconnects.
 - `SyncWake` across several servers (Postgres `LISTEN`/`NOTIFY`).
 - On the client: a hidden tab skipping reads until it is shown, a tab ignoring audiences only other tabs watch, giving up the stream on `freeze` or `pagehide`, pending writes kept across a reload, stored rows surviving a row schema change (change the database name when a row's schema changes), batching of restarts, a growing reconnect delay, and adapters for `Atom` and plain React.
-- A browser demo. `examples/notes` is a terminal demo: one server, any number of clients, Effect RPC over plain HTTP.
+- A cursor from before a server reset: a client whose stored cursor is above the server's newest version keeps its old rows and misses new ones, until its site data is cleared. Found with the browser examples and their in-memory server.
+- A client-only entry point: `rowcast` is one entry, so a browser bundle depends on tree shaking to drop the server code.
+- A typed error from `syncedAction`, a row's "saving" state in a TanStack DB collection, and a helper for write errors in Effect UI commands.
 
 Not designed:
 

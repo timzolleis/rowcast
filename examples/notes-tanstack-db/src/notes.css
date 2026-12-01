@@ -1,0 +1,67 @@
+body {
+  margin: 0;
+  font-family: system-ui, sans-serif;
+  color: #1f2328;
+  background: #ffffff;
+}
+
+.notes {
+  max-width: 32rem;
+  margin: 3rem auto;
+  padding: 0 1rem;
+  animation: fade-in 150ms ease-out;
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+.new-note {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.new-note input {
+  flex: 1;
+}
+
+input,
+button {
+  font: inherit;
+  padding: 0.25rem 0.5rem;
+}
+
+ul {
+  list-style: none;
+  padding: 0;
+}
+
+li {
+  border-bottom: 1px solid #d1d9e0;
+}
+
+.note-title,
+.note-title-input {
+  display: block;
+  width: 100%;
+  padding: 0.5rem;
+  text-align: left;
+  box-sizing: border-box;
+}
+
+.note-title {
+  border: 0;
+  background: none;
+  cursor: text;
+}
+
+.write-error {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 0.5rem;
+  color: #82071e;
+  background: #ffebe9;
+}

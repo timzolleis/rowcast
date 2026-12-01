@@ -1,0 +1,53 @@
+:root {
+  color-scheme: light dark;
+  font-family: system-ui, sans-serif;
+}
+
+body {
+  margin: 0;
+  padding: 2rem 1rem;
+}
+
+main {
+  max-width: 32rem;
+  margin: 0 auto;
+  animation: fade-in 150ms ease-out;
+}
+
+form {
+  display: flex;
+  gap: 0.5rem;
+}
+
+input {
+  flex: 1;
+  font: inherit;
+  padding: 0.25rem 0.5rem;
+}
+
+ul {
+  list-style: none;
+  padding: 0;
+}
+
+li {
+  padding: 0.5rem 0;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+}
+
+.note-title {
+  all: unset;
+  cursor: text;
+  display: block;
+  width: 100%;
+}
+
+[role="alert"] {
+  color: #c62828;
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
