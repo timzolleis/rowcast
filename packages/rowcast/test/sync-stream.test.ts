@@ -104,6 +104,17 @@ layer(TestLayer)("Rowcast.stream", (it) => {
     }),
   )
 
+  it.effect("a client whose cursor is newer than the server's versions gets the rows from the start", () =>
+    Effect.gen(function* () {
+      yield* reset
+      yield* writeNote({ noteId: "note_1", title: "One" })
+
+      const [frame] = yield* firstMessages({ ...emptyRequest, cursors: [notesCursor(7)] }, 1)
+
+      expect(frame).toMatchObject({ resets: true, cursor: 1, changed: [{ id: "note_1" }] })
+    }),
+  )
+
   it.effect("a watched key that cannot be decoded is ignored", () =>
     Effect.gen(function* () {
       yield* reset

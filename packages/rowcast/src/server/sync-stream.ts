@@ -172,9 +172,13 @@ export const openSyncStream = <Requirements>(input: {
           Option.match(Option.fromNullishOr(cursors.get(readerWakeKey(reader))), {
             onNone: () => sendFirstLoad(reader),
             onSome: (cursor) =>
-              Effect.flatMap(syncStorage.getPurgedVersion(readerViewAudience(reader)), (purgedVersion) =>
-                cursor < purgedVersion ? sendFirstLoad(reader) : sendChangesAfter(reader, cursor),
-              ),
+              Effect.gen(function* () {
+                const purgedVersion = yield* syncStorage.getPurgedVersion(readerViewAudience(reader))
+                const latestVersion = yield* syncStorage.getLatestVersion(readerViewAudience(reader))
+                const isKnownCursor = cursor >= purgedVersion && cursor <= latestVersion
+
+                yield* isKnownCursor ? sendChangesAfter(reader, cursor) : sendFirstLoad(reader)
+              }),
           }),
         )
 

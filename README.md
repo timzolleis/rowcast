@@ -360,7 +360,7 @@ Built and tested (`packages/rowcast/src`):
 - `Rowcast.make(...).add(...)` and `publish` (steps 4 and 8).
 - `AppSync.stream(request)` (step 7): first load in pages, changes after a cursor, removed rows, write confirmations in the frame, watched audiences, refused and dropped audiences.
 - `SyncStorage`, the storage port, and `PgSyncStorage`, its Postgres adapter: versions assigned after commit, write confirmations, leftovers, retention.
-- `SyncMaintenance`: numbers leftover changes and deletes old records on a schedule. A cursor older than the deleted versions gets a first load.
+- `SyncMaintenance`: numbers leftover changes and deletes old records on a schedule. A cursor older than the deleted versions, or newer than the server's newest version, gets a first load.
 - `SyncWake`, which wakes open streams, with an in-memory layer for one server process.
 - `AppSync.rpc`, and `WriteConfirmationMiddleware` for RPC on both sides, tested end to end in process: a write over RPC is confirmed on the same client's stream, and a write that changes nothing is reported as finished.
 - `SyncClient.Service`, with `watch` and `action` (client steps 1 to 3), tested against the server over an in-process RPC client: rows follow writes, an optimistic row shows at once and gives way to the server's row, a failed send removes it, a write that changes nothing removes it, watching an on-demand audience loads it, a refused audience fails the watch.
@@ -379,8 +379,7 @@ Not built:
 - Access is checked when a stream opens, not again: a user who loses access keeps getting rows until the stream reconnects.
 - `SyncWake` across several servers (Postgres `LISTEN`/`NOTIFY`).
 - On the client: a hidden tab skipping reads until it is shown, a tab ignoring audiences only other tabs watch, giving up the stream on `freeze` or `pagehide`, pending writes kept across a reload, stored rows surviving a row schema change (change the database name when a row's schema changes), batching of restarts, a growing reconnect delay, and adapters for `Atom` and plain React.
-- A cursor from before a server reset: a client whose stored cursor is above the server's newest version keeps its old rows and misses new ones, until its site data is cleared. Found with the browser examples and their in-memory server.
-- A client-only entry point: `rowcast` is one entry, so a browser bundle depends on tree shaking to drop the server code.
+- A server reset that the cursor does not show: a cursor above the server's newest version gets a first load, but after a reset the server can pass that cursor again, and then the client keeps old rows. That needs an id of the server's data in the request.
 - A typed error from `syncedAction`, a row's "saving" state in a TanStack DB collection, and a helper for write errors in Effect UI commands.
 
 Not designed:
