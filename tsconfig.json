@@ -12,6 +12,12 @@
     },
     {
       "path": "examples/notes"
+    },
+    {
+      "path": "examples/notes-tanstack-db"
+    },
+    {
+      "path": "examples/notes-effect-ui"
     }
   ]
 }

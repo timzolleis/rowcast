@@ -216,6 +216,44 @@ importers:
         specifier: 5.0.5
         version: 5.0.5(@types/node@26.6.11)(vite@8.4.0(@types/node@26.6.11))
 
+  examples/notes-effect-ui:
+    dependencies:
+      '@rowcast/effect-ui':
+        specifier: workspace:*
+        version: link:../../packages/effect-ui
+      effect:
+        specifier: 4.1.7
+        version: 4.1.7
+      rowcast:
+        specifier: workspace:*
+        version: link:../../packages/rowcast
+      rowcast-example-notes:
+        specifier: workspace:*
+        version: link:../notes
+    devDependencies:
+      '@types/node':
+        specifier: ^26.6.3
+        version: 26.6.11
+
+  examples/notes-tanstack-db:
+    dependencies:
+      '@rowcast/tanstack-db':
+        specifier: workspace:*
+        version: link:../../packages/tanstack-db
+      effect:
+        specifier: 4.1.7
+        version: 4.1.7
+      rowcast:
+        specifier: workspace:*
+        version: link:../../packages/rowcast
+      rowcast-example-notes:
+        specifier: workspace:*
+        version: link:../notes
+    devDependencies:
+      '@types/node':
+        specifier: ^26.6.3
+        version: 26.6.11
+
   packages/effect-ui:
     devDependencies:
       '@effect/ui':

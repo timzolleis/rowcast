@@ -3,6 +3,10 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "exports": {
+    "./notes-app": "./src/notes-app.ts",
+    "./notes-server": "./src/notes-server.ts"
+  },
   "scripts": {
     "server": "node src/server-main.ts",
     "client": "node src/client-main.ts",

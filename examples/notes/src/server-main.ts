@@ -2,7 +2,7 @@ import { NodeRuntime } from "@effect/platform-node"
 import { Console, Effect, Layer } from "effect"
 import { notesServerLayer } from "./notes-server.ts"
 
-const port = 3210
+const port = Number(process.env["PORT"] ?? 3210)
 
 Layer.launch(notesServerLayer(port)).pipe(
   Effect.andThen(Effect.void),
