@@ -35,6 +35,8 @@ export const syncedCollectionOptions = <
           markReady()
         })
 
+      const watchState = { isCleanedUp: false }
+
       const watchFiber = input.runtime.runFork(
         Effect.flatMap(Effect.service(input.syncClient), (syncClient) =>
           Stream.runForEach(syncClient.watchChanges(input.view, input.audience), applyRowsChange),
@@ -42,10 +44,11 @@ export const syncedCollectionOptions = <
       )
 
       watchFiber.addObserver((watchExit) => {
-        if (Exit.isFailure(watchExit) && !Cause.hasInterruptsOnly(watchExit.cause)) fail(Cause.squash(watchExit.cause))
+        if (Exit.isFailure(watchExit) && !watchState.isCleanedUp) fail(Cause.squash(watchExit.cause))
       })
 
       return () => {
+        watchState.isCleanedUp = true
         input.runtime.runFork(Fiber.interrupt(watchFiber))
       }
     },

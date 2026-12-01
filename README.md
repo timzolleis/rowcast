@@ -315,6 +315,8 @@ const renameNote = syncedAction({
 await renameNote({ noteId, title })
 ```
 
+- `syncedAction` returns a promise; a failed `send` rejects it with the error `send` failed with.
+
 - The collection is ready after the first load. A refused audience fails it: `preload()` rejects with `WatchRefused`.
 - rowcast owns the optimistic rows; they reach the collection as synced rows. Write through `syncedAction`, not `collection.insert` or `collection.update`.
 - A collection of an `on-demand` audience watches it while it has subscribers.
@@ -380,7 +382,7 @@ Not built:
 - `SyncWake` across several servers (Postgres `LISTEN`/`NOTIFY`).
 - On the client: a hidden tab skipping reads until it is shown, a tab ignoring audiences only other tabs watch, giving up the stream on `freeze` or `pagehide`, pending writes kept across a reload, stored rows surviving a row schema change (change the database name when a row's schema changes), batching of restarts, a growing reconnect delay, and adapters for `Atom` and plain React.
 - A server reset that the cursor does not show: a cursor above the server's newest version gets a first load, but after a reset the server can pass that cursor again, and then the client keeps old rows. That needs an id of the server's data in the request.
-- A typed error from `syncedAction`, a row's "saving" state in a TanStack DB collection, and a helper for write errors in Effect UI commands.
+- A row's "saving" state in a TanStack DB collection, and a helper for write errors in Effect UI commands.
 
 Not designed:
 

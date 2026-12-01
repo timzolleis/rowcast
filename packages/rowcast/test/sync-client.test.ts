@@ -172,6 +172,30 @@ clientTest(
 )
 
 clientTest(
+  "watchChanges reports an optimistic row as upserted, and as removed when its send fails",
+  Effect.gen(function* () {
+    const syncClient = yield* AppSyncClient
+    const rpcClient = yield* AppRpcClient
+    const noteChanges = yield* collectRowStates(syncClient.watchChanges(Notes, organizationOne))
+
+    const refusedInsert = syncClient.action(Notes, {
+      optimistic: (noteId: string, notes) => notes.insert(organizationOne, { noteId, title: "Refused" }),
+      send: () => rpcClient.RefuseRename(),
+    })
+
+    yield* Queue.take(noteChanges)
+    yield* Effect.flip(refusedInsert("note_9"))
+
+    const seenChanges = yield* takeUntil(noteChanges, (noteChange) => noteChange.removedIds.length > 0)
+
+    expect(seenChanges).toEqual([
+      { resets: false, upsertedRows: [{ noteId: "note_9", title: "Refused" }], removedIds: [] },
+      { resets: false, upsertedRows: [], removedIds: ["note_9"] },
+    ])
+  }),
+)
+
+clientTest(
   "a watched view shows the rows and follows writes made elsewhere",
   Effect.gen(function* () {
     const syncClient = yield* AppSyncClient

@@ -1,5 +1,5 @@
 import { useLiveQuery } from "@tanstack/react-db"
-import { useState } from "react"
+import { useRef, useState } from "react"
 import type { FormEvent, KeyboardEvent } from "react"
 import type { Note } from "rowcast-example-notes/notes-app"
 import { addNote, notesCollection, renameNote } from "./notes-client.ts"
@@ -7,7 +7,23 @@ import { addNote, notesCollection, renameNote } from "./notes-client.ts"
 const NoteTitle = (props: { readonly note: Note; readonly onRenameFailed: () => void }) => {
   const [draftTitle, setDraftTitle] = useState<string | null>(null)
 
+  const isEditing = useRef(false)
+
+  const startEditing = () => {
+    isEditing.current = true
+    setDraftTitle(props.note.title)
+  }
+
+  const cancelEditing = () => {
+    isEditing.current = false
+    setDraftTitle(null)
+  }
+
   const finishEditing = () => {
+    if (!isEditing.current) return
+
+    isEditing.current = false
+
     const newTitle = draftTitle?.trim() ?? ""
 
     setDraftTitle(null)
@@ -20,12 +36,12 @@ const NoteTitle = (props: { readonly note: Note; readonly onRenameFailed: () => 
   const handleKey = (keyEvent: KeyboardEvent<HTMLInputElement>) => {
     if (keyEvent.key === "Enter") finishEditing()
 
-    if (keyEvent.key === "Escape") setDraftTitle(null)
+    if (keyEvent.key === "Escape") cancelEditing()
   }
 
   if (draftTitle === null) {
     return (
-      <button type="button" className="note-title" onClick={() => setDraftTitle(props.note.title)}>
+      <button type="button" className="note-title" onClick={startEditing}>
         {props.note.title}
       </button>
     )

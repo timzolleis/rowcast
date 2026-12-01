@@ -1,4 +1,4 @@
-import { Effect } from "effect"
+import { Cause, Effect, Exit } from "effect"
 import type { Context, ManagedRuntime } from "effect"
 import type { AnyAudienceClass, AudienceClassValue, OptimisticRows, SyncClientService, SyncedView } from "rowcast"
 
@@ -25,8 +25,12 @@ export const syncedAction =
     readonly send: (actionInput: ActionInput) => Effect.Effect<Success, SendError, SendRequires>
   }) =>
   (actionInput: ActionInput): Promise<Success> =>
-    input.runtime.runPromise(
-      Effect.flatMap(Effect.service(input.syncClient), (syncClient) =>
-        syncClient.action(input.view, { optimistic: input.optimistic, send: input.send })(actionInput),
-      ),
-    )
+    input.runtime
+      .runPromiseExit(
+        Effect.flatMap(Effect.service(input.syncClient), (syncClient) =>
+          syncClient.action(input.view, { optimistic: input.optimistic, send: input.send })(actionInput),
+        ),
+      )
+      .then((actionExit) =>
+        Exit.isSuccess(actionExit) ? actionExit.value : Promise.reject(Cause.squash(actionExit.cause)),
+      )

@@ -151,11 +151,63 @@ it("an action shows its optimistic row in the collection and drops it when the s
 
   await runtime.runPromise(Deferred.fail(sendAnswer, new SendRefused()))
 
-  await expect(renamed).rejects.toBeDefined()
+  await expect(renamed).rejects.toBeInstanceOf(SendRefused)
   await vi.waitFor(() => expect(notesIn(notesCollection.toArray)).toEqual([{ noteId: "note_1", title: "One" }]))
 
   await notesCollection.cleanup()
   await runtime.dispose()
+})
+
+it("cleaning up the collection ends its watch", async () => {
+  const watchState = { hasEnded: false }
+
+  const runtime = ManagedRuntime.make(
+    Layer.succeed(
+      AppSyncClient,
+      AppSyncClient.of({
+        clientId: "client_1",
+        watch: () => Stream.never,
+        watchChanges: () =>
+          Stream.concat(
+            Stream.make({ resets: true, upsertedRows: [], removedIds: [] }),
+            Stream.never.pipe(
+              Stream.ensuring(
+                Effect.sync(() => {
+                  watchState.hasEnded = true
+                }),
+              ),
+            ),
+          ),
+        action: (syncedView, definition) => definition.send,
+      }),
+    ),
+  )
+
+  const notesCollection = createCollection(
+    syncedCollectionOptions({ runtime, syncClient: AppSyncClient, view: Notes, audience: organizationOne }),
+  )
+
+  await notesCollection.preload()
+  await notesCollection.cleanup()
+
+  await vi.waitFor(() => expect(watchState.hasEnded).toBe(true))
+
+  await runtime.dispose()
+})
+
+it("a collection whose runtime is disposed while it loads fails its first load", async () => {
+  const { runtime } = openTestClient()
+
+  const notesCollection = createCollection(
+    syncedCollectionOptions({ runtime, syncClient: AppSyncClient, view: Notes, audience: organizationOne }),
+  )
+
+  const notesLoaded = notesCollection.preload()
+
+  await runtime.runPromise(Effect.void)
+  await runtime.dispose()
+
+  await expect(notesLoaded).rejects.toBeDefined()
 })
 
 it("a refused audience fails the collection's first load", async () => {
