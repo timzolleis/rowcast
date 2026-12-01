@@ -44,7 +44,33 @@ export class SyncEndpointMissing extends Data.TaggedError("SyncEndpointMissing")
 
 export class SyncRowStoreNotShared extends Data.TaggedError("SyncRowStoreNotShared")<{ readonly fix: string }> {}
 
-export class WatchRefused extends Data.TaggedError("WatchRefused")<{ readonly audienceKey: string }> {}
+export class WatchRefused extends Schema.TaggedError<WatchRefused>()("WatchRefused", {
+  audienceKey: Schema.String,
+}) {}
+
+export type WatchedRowsChange<Row> = {
+  readonly resets: boolean
+  readonly upsertedRows: ReadonlyArray<Row>
+  readonly removedIds: ReadonlyArray<string>
+}
+
+const rowsChangeBetween = <Row>(input: {
+  readonly previousRowPerId: Option.Option<ReadonlyMap<string, Row>>
+  readonly rowPerId: ReadonlyMap<string, Row>
+}): WatchedRowsChange<Row> =>
+  Option.match(input.previousRowPerId, {
+    onNone: () => ({ resets: true, upsertedRows: [...input.rowPerId.values()], removedIds: [] }),
+    onSome: (previousRowPerId) => ({
+      resets: false,
+      upsertedRows: [...input.rowPerId.entries()].flatMap(([id, viewRow]) =>
+        previousRowPerId.get(id) === viewRow ? [] : [viewRow],
+      ),
+      removedIds: [...previousRowPerId.keys()].filter((id) => !input.rowPerId.has(id)),
+    }),
+  })
+
+const hasRowsChange = <Row>(rowsChange: WatchedRowsChange<Row>) =>
+  rowsChange.resets || rowsChange.upsertedRows.length > 0 || rowsChange.removedIds.length > 0
 
 export type OptimisticRows<Row, Audience> = {
   readonly update: (id: string, updateRow: (viewRow: Row) => Row) => void
@@ -58,6 +84,10 @@ export interface SyncClientService {
     syncedView: SyncedView<Name, Audience, Row>,
     audience: AudienceClassValue<Audience>,
   ) => Stream.Stream<ReadonlyArray<Row>, WatchRefused>
+  readonly watchChanges: <Name extends string, Audience extends AnyAudienceClass, Row>(
+    syncedView: SyncedView<Name, Audience, Row>,
+    audience: AudienceClassValue<Audience>,
+  ) => Stream.Stream<WatchedRowsChange<Row>, WatchRefused>
   readonly action: <
     Name extends string,
     Audience extends AnyAudienceClass,
@@ -302,70 +332,95 @@ const openSyncClient = (input: {
         }
       })
 
+    const watchRowPerId = <Name extends string, Audience extends AnyAudienceClass, Row>(
+      syncedView: SyncedView<Name, Audience, Row>,
+      audience: AudienceClassValue<Audience>,
+    ): Stream.Stream<ReadonlyMap<string, Row>, WatchRefused> => {
+      const watchedPairKey = pairKey({ viewName: syncedView.name, audienceKey: audience.key })
+      const decodeRow = Schema.decodeUnknownEffect(syncedView.row)
+      const isViewRow = Schema.is(syncedView.row)
+      const decodedRowPerEncodedRow = new WeakMap<object, Row>()
+
+      const rowsInState = (state: ClientState) =>
+        Effect.gen(function* () {
+          if (state.refusedAudienceKeys.includes(audience.key)) {
+            return yield* new WatchRefused({ audienceKey: audience.key })
+          }
+
+          const confirmedRows = state.confirmedRowsPerPairKey.get(watchedPairKey) ?? emptyConfirmedRows
+
+          const confirmedRowPerId = new Map(
+            yield* Effect.forEach([...confirmedRows.encodedRowPerId.entries()], ([id, encodedRow]) => {
+              const decodedRow = Predicate.isObjectKeyword(encodedRow)
+                ? decodedRowPerEncodedRow.get(encodedRow)
+                : undefined
+
+              if (decodedRow !== undefined) return Effect.succeed([id, decodedRow] as const)
+
+              return Effect.map(Effect.orDie(decodeRow(encodedRow)), (viewRow) => {
+                if (Predicate.isObjectKeyword(encodedRow)) decodedRowPerEncodedRow.set(encodedRow, viewRow)
+
+                return [id, viewRow] as const
+              })
+            }),
+          )
+
+          const editedRowPerId = state.pendingWrites
+            .filter((pendingWrite) => pendingWrite.viewName === syncedView.name)
+            .reduce<ReadonlyMap<string, unknown>>(
+              (currentRowPerId, pendingWrite) => pendingWrite.editRows(audience.key, currentRowPerId),
+              confirmedRowPerId,
+            )
+
+          return new Map(
+            [...editedRowPerId.entries()]
+              .flatMap(([id, viewRow]) => (isViewRow(viewRow) ? [[id, viewRow] as const] : []))
+              .toSorted(([firstId], [secondId]) => firstId.localeCompare(secondId)),
+          )
+        })
+
+      const rowStates = SubscriptionRef.changes(stateRef).pipe(
+        Stream.filter(
+          (state) =>
+            state.confirmedRowsPerPairKey.has(watchedPairKey) || state.refusedAudienceKeys.includes(audience.key),
+        ),
+        Stream.changesWith(
+          (first, second) =>
+            first.confirmedRowsPerPairKey.get(watchedPairKey) === second.confirmedRowsPerPairKey.get(watchedPairKey) &&
+            first.pendingWrites === second.pendingWrites &&
+            first.refusedAudienceKeys === second.refusedAudienceKeys,
+        ),
+        Stream.mapEffect(rowsInState),
+      )
+
+      if (syncedView.audience.syncMode === "eager") return rowStates
+
+      return Stream.unwrap(
+        Effect.as(
+          Effect.acquireRelease(changeWatchCount(audience.key, 1), () => changeWatchCount(audience.key, -1)),
+          rowStates,
+        ),
+      )
+    }
+
     const service: SyncClientService = {
       clientId,
-      watch: <Name extends string, Audience extends AnyAudienceClass, Row>(
+      watch: (syncedView, audience) =>
+        Stream.map(watchRowPerId(syncedView, audience), (rowPerId) => [...rowPerId.values()]),
+      watchChanges: <Name extends string, Audience extends AnyAudienceClass, Row>(
         syncedView: SyncedView<Name, Audience, Row>,
         audience: AudienceClassValue<Audience>,
-      ) => {
-        const watchedPairKey = pairKey({ viewName: syncedView.name, audienceKey: audience.key })
-        const decodeRow = Schema.decodeUnknownEffect(syncedView.row)
-        const isViewRow = Schema.is(syncedView.row)
+      ) =>
+        watchRowPerId(syncedView, audience).pipe(
+          Stream.mapAccum(
+            () => Option.none<ReadonlyMap<string, Row>>(),
+            (previousRowPerId, rowPerId) => {
+              const rowsChange = rowsChangeBetween({ previousRowPerId, rowPerId })
 
-        const rowsInState = (state: ClientState) =>
-          Effect.gen(function* () {
-            if (state.refusedAudienceKeys.includes(audience.key)) {
-              return yield* new WatchRefused({ audienceKey: audience.key })
-            }
-
-            const confirmedRows = state.confirmedRowsPerPairKey.get(watchedPairKey) ?? emptyConfirmedRows
-
-            const confirmedRowPerId = new Map(
-              yield* Effect.forEach([...confirmedRows.encodedRowPerId.entries()], ([id, encodedRow]) =>
-                Effect.map(Effect.orDie(decodeRow(encodedRow)), (viewRow) => [id, viewRow] as const),
-              ),
-            )
-
-            const editedRowPerId = state.pendingWrites
-              .filter((pendingWrite) => pendingWrite.viewName === syncedView.name)
-              .reduce<ReadonlyMap<string, unknown>>(
-                (currentRowPerId, pendingWrite) => pendingWrite.editRows(audience.key, currentRowPerId),
-                confirmedRowPerId,
-              )
-
-            const rowPerId = [...editedRowPerId.entries()].flatMap(([id, viewRow]) =>
-              isViewRow(viewRow) ? [[id, viewRow] as const] : [],
-            )
-
-            return rowPerId
-              .toSorted(([firstId], [secondId]) => firstId.localeCompare(secondId))
-              .map(([, viewRow]) => viewRow)
-          })
-
-        const rowStates = SubscriptionRef.changes(stateRef).pipe(
-          Stream.filter(
-            (state) =>
-              state.confirmedRowsPerPairKey.has(watchedPairKey) || state.refusedAudienceKeys.includes(audience.key),
+              return [Option.some(rowPerId), hasRowsChange(rowsChange) ? [rowsChange] : []] as const
+            },
           ),
-          Stream.changesWith(
-            (first, second) =>
-              first.confirmedRowsPerPairKey.get(watchedPairKey) ===
-                second.confirmedRowsPerPairKey.get(watchedPairKey) &&
-              first.pendingWrites === second.pendingWrites &&
-              first.refusedAudienceKeys === second.refusedAudienceKeys,
-          ),
-          Stream.mapEffect(rowsInState),
-        )
-
-        if (syncedView.audience.syncMode === "eager") return rowStates
-
-        return Stream.unwrap(
-          Effect.as(
-            Effect.acquireRelease(changeWatchCount(audience.key, 1), () => changeWatchCount(audience.key, -1)),
-            rowStates,
-          ),
-        )
-      },
+        ),
       action:
         <Name extends string, Audience extends AnyAudienceClass, Row, Input, Success, SendError, SendRequires>(
           syncedView: SyncedView<Name, Audience, Row>,

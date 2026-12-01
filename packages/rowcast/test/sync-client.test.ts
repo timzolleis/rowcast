@@ -105,9 +105,9 @@ const TestLayer = AppSyncClientLayer.pipe(
 
 class RowStatesEnded extends Data.TaggedError("RowStatesEnded")<{}> {}
 
-const collectRowStates = <Row, WatchError>(rowStates: Stream.Stream<ReadonlyArray<Row>, WatchError>) =>
+const collectRowStates = <RowState, WatchError>(rowStates: Stream.Stream<RowState, WatchError>) =>
   Effect.gen(function* () {
-    const collectedRowStates = yield* Queue.unbounded<ReadonlyArray<Row>, WatchError | RowStatesEnded>()
+    const collectedRowStates = yield* Queue.unbounded<RowState, WatchError | RowStatesEnded>()
 
     yield* Effect.forkScoped(
       Stream.runForEach(rowStates, (rowState) => Queue.offer(collectedRowStates, rowState)).pipe(
@@ -119,10 +119,10 @@ const collectRowStates = <Row, WatchError>(rowStates: Stream.Stream<ReadonlyArra
     return collectedRowStates
   })
 
-const takeUntil = <Row, WatchError>(
-  collectedRowStates: Queue.Dequeue<ReadonlyArray<Row>, WatchError>,
-  isExpected: (rowState: ReadonlyArray<Row>) => boolean,
-): Effect.Effect<ReadonlyArray<ReadonlyArray<Row>>, WatchError> =>
+const takeUntil = <RowState, WatchError>(
+  collectedRowStates: Queue.Dequeue<RowState, WatchError>,
+  isExpected: (rowState: RowState) => boolean,
+): Effect.Effect<ReadonlyArray<RowState>, WatchError> =>
   Effect.gen(function* () {
     const rowState = yield* Queue.take(collectedRowStates)
 
@@ -144,6 +144,32 @@ const clientTest = <TestError, TestRequires extends Layer.Success<typeof TestLay
   name: string,
   test: Effect.Effect<void, TestError, TestRequires>,
 ) => it.live(name, () => test.pipe(Effect.provide(TestLayer), Effect.scoped), 20_000)
+
+clientTest(
+  "watchChanges gives every row first, then only the rows that changed",
+  Effect.gen(function* () {
+    const syncClient = yield* AppSyncClient
+    const rpcClient = yield* AppRpcClient
+
+    yield* rpcClient.RenameNote({ noteId: "note_1", title: "One" })
+
+    const noteStates = yield* collectRowStates(syncClient.watch(Notes, organizationOne))
+
+    yield* takeUntil(noteStates, (notes) => notes.length === 1)
+
+    const noteChanges = yield* collectRowStates(syncClient.watchChanges(Notes, organizationOne))
+    const firstChange = yield* Queue.take(noteChanges)
+
+    yield* rpcClient.RenameNote({ noteId: "note_2", title: "Two" })
+
+    const laterChanges = yield* takeUntil(noteChanges, (noteChange) => noteChange.upsertedRows.length > 0)
+
+    expect(firstChange).toEqual({ resets: true, upsertedRows: [{ noteId: "note_1", title: "One" }], removedIds: [] })
+    expect(laterChanges).toEqual([
+      { resets: false, upsertedRows: [{ noteId: "note_2", title: "Two" }], removedIds: [] },
+    ])
+  }),
+)
 
 clientTest(
   "a watched view shows the rows and follows writes made elsewhere",

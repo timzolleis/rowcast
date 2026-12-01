@@ -216,6 +216,27 @@ importers:
         specifier: 5.0.5
         version: 5.0.5(@types/node@26.6.11)(vite@8.4.0(@types/node@26.6.11))
 
+  packages/effect-ui:
+    devDependencies:
+      '@effect/ui':
+        specifier: https://pkg.pr.new/Effect-TS/ui/@effect/ui@9a74c82
+        version: https://pkg.pr.new/Effect-TS/ui/@effect/ui@9a74c82(effect@4.1.7)
+      '@effect/vitest':
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(vitest@5.0.5(@types/node@26.6.11)(vite@8.4.0(@types/node@26.6.11)))
+      '@types/node':
+        specifier: ^26.6.3
+        version: 26.6.11
+      effect:
+        specifier: 4.1.7
+        version: 4.1.7
+      rowcast:
+        specifier: workspace:*
+        version: link:../rowcast
+      vitest:
+        specifier: 5.0.5
+        version: 5.0.5(@types/node@26.6.11)(vite@8.4.0(@types/node@26.6.11))
+
   packages/rowcast:
     devDependencies:
       '@effect/platform-node':
@@ -248,6 +269,27 @@ importers:
       pg:
         specifier: 8.23.1
         version: 8.23.1
+      vitest:
+        specifier: 5.0.5
+        version: 5.0.5(@types/node@26.6.11)(vite@8.4.0(@types/node@26.6.11))
+
+  packages/tanstack-db:
+    devDependencies:
+      '@effect/vitest':
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(vitest@5.0.5(@types/node@26.6.11)(vite@8.4.0(@types/node@26.6.11)))
+      '@tanstack/db':
+        specifier: 1.0.0-rc.1.6
+        version: 1.0.0-rc.1.6(typescript@7.0.2)
+      '@types/node':
+        specifier: ^26.6.3
+        version: 26.6.11
+      effect:
+        specifier: 4.1.7
+        version: 4.1.7
+      rowcast:
+        specifier: workspace:*
+        version: link:../rowcast
       vitest:
         specifier: 5.0.5
         version: 5.0.5(@types/node@26.6.11)(vite@8.4.0(@types/node@26.6.11))
@@ -315,6 +357,12 @@ packages:
   '@effect/tsgo@0.63.0':
     resolution: {integrity: sha512-bRbvVj+YLE/nBmcBWGAwsul3mjEYlqqOmWMxvwSVKq/oNnJEuZYgi2OFDeUf7q49E2g3w+oMHMWyN2QayZ77RQ==}
     hasBin: true
+
+  '@effect/ui@https://pkg.pr.new/Effect-TS/ui/@effect/ui@9a74c82':
+    resolution: {integrity: sha512-NWpUOSgnBrGWucyyeeN10r/F8CuUrTZjkt6h518n++mvXsNNBkvVKx79VgTYmpD5DbsN2J5M42Yug7NpJtD5YA==, tarball: https://pkg.pr.new/Effect-TS/ui/@effect/ui@9a74c82}
+    version: 0.0.0
+    peerDependencies:
+      effect: ^4.1.4
 
   '@effect/vitest@4.1.7':
     resolution: {integrity: sha512-4Rj7db3Zol7HtCkuQ2KZ26KrbIWIKAS2rpvH5s3drB1sMZh93nSaK6zXZ6EOtMtWl2CM/flz7tJ8ADaMCRHUWw==}
@@ -751,6 +799,29 @@ packages:
   '@rolldown/pluginutils@1.1.1':
     resolution: {integrity: sha512-glFIJDvLNDtJhT9qrMFWLPbvS+skxgt4L0K8Ei2YtnhPysAJnsI7nyxSJxKj4ADeKX0OLjC4ntRkwpLOoS3rwA==}
 
+  '@standard-schema/spec@1.1.0':
+    resolution: {integrity: sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w==}
+
+  '@tanstack/db-ivm@1.0.0-rc.1.4':
+    resolution: {integrity: sha512-PXBT6DEf2/kzjK98EDvazqpNHdd6/j8Li9IJ44iEB8gSMfldKX+IjhqvrwHiU2Inc+Q8o9ZJVxu4FTT23cbY0g==}
+    peerDependencies:
+      typescript: '>=4.7'
+    peerDependenciesMeta:
+      typescript:
+        optional: true
+
+  '@tanstack/db@1.0.0-rc.1.6':
+    resolution: {integrity: sha512-2cA5+/+AKBJmyt3nsVipp+BBPBtxJD5fh3sAwBUlgo0c4k7ZvHf8IP/DPLnx4/mHGNjFS39gKrrfVARnFIF+cw==}
+    peerDependencies:
+      typescript: '>=4.7'
+    peerDependenciesMeta:
+      typescript:
+        optional: true
+
+  '@tanstack/pacer-lite@0.3.0':
+    resolution: {integrity: sha512-+YeHKWX5Zd1Irga2smwAolGtzOcf8VVYhM2QI5XEA5TN58iKKufTjhvrbTCEgLLglR1ynHMGVT/l4m5PkwOdaw==}
+    engines: {node: '>=20'}
+
   '@types/chai@5.2.3':
     resolution: {integrity: sha512-Mw558oeA9fFbv65/y4mHtXDs9bPnFMZAL/jxdPFUpOHHIXX91mcgEHbS5Lahr+pwZFR8A7GQleRWeI6cGFC2UA==}
 
@@ -940,6 +1011,10 @@ packages:
     peerDependenciesMeta:
       picomatch:
         optional: true
+
+  fractional-indexing@3.4.0:
+    resolution: {integrity: sha512-8J3glhz2rrpKG6KmI7wmJo3zH1VjeOpN+vTJSw1fOyO+Viqq3zX6/5NGh6oaZB2qIAYdOYuu5Dz9xp4faOO0Pg==}
+    engines: {node: ^14.13.1 || >=16.0.0}
 
   fsevents@2.3.3:
     resolution: {integrity: sha512-5xoDfX+fL7faATnagmWPpbFtwh/R77WmMMqqHGS65C3vvB0YHrgF+B1YmZ3441tMj5n63k0212XNoJwzlhffQw==}
@@ -1342,6 +1417,10 @@ snapshots:
       '@effect/tsgo-win32-arm64': 0.63.0
       '@effect/tsgo-win32-x64': 0.63.0
 
+  '@effect/ui@https://pkg.pr.new/Effect-TS/ui/@effect/ui@9a74c82(effect@4.1.7)':
+    dependencies:
+      effect: 4.1.7
+
   '@effect/vitest@4.1.7(effect@4.1.7)(vitest@5.0.5(@types/node@26.6.11)(vite@8.4.0(@types/node@26.6.11)))':
     dependencies:
       effect: 4.1.7
@@ -1563,6 +1642,24 @@ snapshots:
 
   '@rolldown/pluginutils@1.1.1': {}
 
+  '@standard-schema/spec@1.1.0': {}
+
+  '@tanstack/db-ivm@1.0.0-rc.1.4(typescript@7.0.2)':
+    dependencies:
+      fractional-indexing: 3.4.0
+    optionalDependencies:
+      typescript: 7.0.2
+
+  '@tanstack/db@1.0.0-rc.1.6(typescript@7.0.2)':
+    dependencies:
+      '@standard-schema/spec': 1.1.0
+      '@tanstack/db-ivm': 1.0.0-rc.1.4(typescript@7.0.2)
+      '@tanstack/pacer-lite': 0.3.0
+    optionalDependencies:
+      typescript: 7.0.2
+
+  '@tanstack/pacer-lite@0.3.0': {}
+
   '@types/chai@5.2.3':
     dependencies:
       '@types/deep-eql': 4.0.2
@@ -1678,6 +1775,8 @@ snapshots:
   fdir@6.5.0(picomatch@4.0.7):
     optionalDependencies:
       picomatch: 4.0.7
+
+  fractional-indexing@3.4.0: {}
 
   fsevents@2.3.3:
     optional: true

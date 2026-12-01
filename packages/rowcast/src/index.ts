@@ -1,10 +1,17 @@
 export { Audience } from "./audience.ts"
 
-export type { AudienceClassValue, SyncMode, TaggedEvent } from "./audience.ts"
+export type {
+  AnyAudienceClass,
+  AudienceClassValue,
+  AudienceKey,
+  AudienceKeyFields,
+  SyncMode,
+  TaggedEvent,
+} from "./audience.ts"
 
 export { SyncClient, WatchRefused } from "./client/sync-client.ts"
 
-export type { OptimisticRows, SyncClientService } from "./client/sync-client.ts"
+export type { OptimisticRows, SyncClientService, WatchedRowsChange } from "./client/sync-client.ts"
 
 export { layerIndexedDb as layerIndexedDbSyncRowStore } from "./client/indexed-db-sync-row-store.ts"
 
@@ -26,7 +33,14 @@ export { SyncStorage } from "./server/sync-storage.ts"
 
 export { SyncWake } from "./server/sync-wake.ts"
 
-export { SyncMessage, SyncRequest } from "./sync-message.ts"
+export {
+  AudienceDropped,
+  AudienceRefused,
+  RowsFrame,
+  SyncMessage,
+  SyncRequest,
+  WritesFinished,
+} from "./sync-message.ts"
 
 export { SyncVersion } from "./sync-version.ts"
 

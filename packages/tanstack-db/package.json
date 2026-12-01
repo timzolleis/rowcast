@@ -1,0 +1,25 @@
+{
+  "name": "@rowcast/tanstack-db",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@effect/vitest": "4.1.7",
+    "@tanstack/db": "1.0.0-rc.1.6",
+    "@types/node": "^26.6.3",
+    "effect": "4.1.7",
+    "rowcast": "workspace:*",
+    "vitest": "5.0.5"
+  },
+  "peerDependencies": {
+    "@tanstack/db": ">=1.0.0-rc.1.2",
+    "effect": "^4.1.7",
+    "rowcast": "workspace:*"
+  }
+}

@@ -274,6 +274,7 @@ const documents = syncClient.watch(Documents, BatchAudience.make({ batchId }))
 - Each is a `Stream<ReadonlyArray<Row>>`: the current rows, then each new state. It emits nothing until the rows are loaded, so an empty array means "no rows", never "not loaded yet".
 - Watching an `on-demand` audience starts syncing it. After the last watcher ends, the server keeps sending it until the stream next reconnects or restarts; the rows stay stored for the next watch.
 - Two watchers of one audience share it.
+- `syncClient.watchChanges(view, audience)` gives the same rows as changes: every row first (`resets: true`), then only `upsertedRows` and `removedIds`. An adapter for a store that keeps its own rows uses it.
 
 ### 3. Write with optimistic rows
 
@@ -288,7 +289,57 @@ Each write gets an id. The optimistic row stays until the stream says that write
 
 ### 4. Use it in your UI
 
-Adapters for TanStack DB, `Atom`, Effect UI and plain React.
+**TanStack DB** (`@rowcast/tanstack-db`): a collection per view and audience, and actions as plain functions.
+
+```ts
+const runtime = ManagedRuntime.make(AppClientLayer)
+
+const notesCollection = createCollection(
+  syncedCollectionOptions({
+    runtime,
+    syncClient: AppSyncClient,
+    view: Notes,
+    audience: OrganizationAudience.make({ organizationId }),
+  }),
+)
+
+const renameNote = syncedAction({
+  runtime,
+  syncClient: AppSyncClient,
+  view: Notes,
+  optimistic: (rename: { noteId: string; title: string }, notes) =>
+    notes.update(rename.noteId, (note) => ({ ...note, title: rename.title })),
+  send: (rename) => Effect.flatMap(AppRpcClient, (rpcClient) => rpcClient.RenameNote(rename)),
+})
+
+await renameNote({ noteId, title })
+```
+
+- The collection is ready after the first load. A refused audience fails it: `preload()` rejects with `WatchRefused`.
+- rowcast owns the optimistic rows; they reach the collection as synced rows. Write through `syncedAction`, not `collection.insert` or `collection.update`.
+- A collection of an `on-demand` audience watches it while it has subscribers.
+- Rows are the view's decoded type. TanStack DB orders objects by identity, so sort on strings and numbers.
+
+**Effect UI** (`@rowcast/effect-ui`): a stream query per view; the audience's key is the query's args.
+
+```ts
+export class NotesQuery extends SyncedQuery.Service<NotesQuery>()("notes/NotesQuery", {
+  syncClient: AppSyncClient,
+  view: Notes,
+}) {}
+
+// in a component
+queries: { notes: { query: NotesQuery, args: ({ props }) => ({ organizationId: props.organizationId }) } }
+
+// wiring
+Layer.mergeAll(NotesQuery.layer, Query.layer()).pipe(Layer.provide(AppSyncClientLayer))
+```
+
+- The query stays `Initial` until the first load and fails with `WatchRefused` for a refused audience.
+- A write is a plain `Command.Service` whose `toLayer` returns `syncClient.action(...)`. rowcast owns the optimistic rows, so the query's own patches stay unused.
+- `@effect/ui` is version 0.0.0; the adapter is built against one build of it.
+
+Not built: `Atom` and plain React.
 
 ## How it works
 
@@ -317,6 +368,7 @@ Built and tested (`packages/rowcast/src`):
 - `SyncLeader.layerBrowser`: tabs share one stream through Web Locks, a `BroadcastChannel` and the shared store. Tested with two clients in one process, on Node's own Web Locks and `BroadcastChannel`, not in a browser: one stream for two tabs, a watch and an action in the second tab, and takeover when the first tab closes.
 - The whole path over real HTTP: `examples/notes` has a test with two clients against one server.
 - `AppSync.endpoint(path)`, `AppSync.handleEndpoint`, `WriteConfirmationMiddleware.HttpApi` on both sides and `SyncClient.layerHttpApi`, tested over real HTTP with SSE: an action shows its optimistic row, then the server's row.
+- `syncClient.watchChanges`, `@rowcast/tanstack-db` (`syncedCollectionOptions`, `syncedAction`) and `@rowcast/effect-ui` (`SyncedQuery.Service`), each tested in Node against a client fed with hand-made frames: first load, later changes, an optimistic row, a refused audience.
 - Compile errors, each with a test: an RPC group or an `HttpApi` that lacks the sync stream, or has a write without the write confirmation middleware, is refused by `layerRpc` and `layerHttpApi`.
 
 Not built:
@@ -325,7 +377,7 @@ Not built:
 - A minimum interval between reads, and shared reads between streams.
 - Access is checked when a stream opens, not again: a user who loses access keeps getting rows until the stream reconnects.
 - `SyncWake` across several servers (Postgres `LISTEN`/`NOTIFY`).
-- On the client: a hidden tab skipping reads until it is shown, a tab ignoring audiences only other tabs watch, giving up the stream on `freeze` or `pagehide`, pending writes kept across a reload, stored rows surviving a row schema change (change the database name when a row's schema changes), batching of restarts, a growing reconnect delay, and the UI adapters.
+- On the client: a hidden tab skipping reads until it is shown, a tab ignoring audiences only other tabs watch, giving up the stream on `freeze` or `pagehide`, pending writes kept across a reload, stored rows surviving a row schema change (change the database name when a row's schema changes), batching of restarts, a growing reconnect delay, and adapters for `Atom` and plain React.
 - A browser demo. `examples/notes` is a terminal demo: one server, any number of clients, Effect RPC over plain HTTP.
 
 Not designed:

@@ -15,6 +15,7 @@
         "includeSuggestionsInTsc": false,
         "diagnosticSeverity": {
           "unstableApiUsage": "off",
+          "experimentalApiUsage": "off",
           "schemaClassMissingBrand": "off"
         }
       }

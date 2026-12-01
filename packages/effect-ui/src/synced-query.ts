@@ -1,0 +1,41 @@
+import { Query } from "@effect/ui"
+import { Effect, Schema } from "effect"
+import type { Context } from "effect"
+import { WatchRefused } from "rowcast"
+import type { AnyAudienceClass, AudienceClassValue, AudienceKeyFields, SyncClientService, SyncedView } from "rowcast"
+
+type KeyedAudienceClass = AnyAudienceClass & { readonly keyFields: AudienceKeyFields }
+
+const Service =
+  <Self>() =>
+  <const QueryName extends string, ClientIdentifier, Name extends string, Audience extends KeyedAudienceClass, Row>(
+    queryName: QueryName,
+    definition: {
+      readonly syncClient: Context.Key<ClientIdentifier, SyncClientService>
+      readonly view: SyncedView<Name, Audience, Row>
+    },
+  ) => {
+    const keyFields: Audience["keyFields"] = definition.view.audience.keyFields
+
+    const streamQuery = Query.StreamService<Self>()(queryName, {
+      args: keyFields,
+      success: Schema.Array(definition.view.row),
+      error: WatchRefused,
+    })
+
+    // SAFETY: the query's args schema is the struct of the audience's key fields, so its type is the key `make` takes.
+    const audienceInArgs = definition.view.audience.make as (
+      queryArgs: (typeof streamQuery)["args"]["Type"],
+    ) => AudienceClassValue<Audience>
+
+    return Object.assign(streamQuery, {
+      layer: streamQuery.toLayer(
+        Effect.map(
+          Effect.service(definition.syncClient),
+          (syncClient) => (queryArgs) => syncClient.watch(definition.view, audienceInArgs(queryArgs)),
+        ),
+      ),
+    })
+  }
+
+export const SyncedQuery = { Service }
