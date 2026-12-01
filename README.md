@@ -69,7 +69,7 @@ Steps 1 to 4 are plain definitions in a shared package. The client imports them.
 An `eager` audience lists what the user holds:
 
 ```ts
-export const OrganizationAudienceLive = OrganizationAudience.toLayer(
+export const OrganizationAudienceLayer = OrganizationAudience.toLayer(
   Effect.gen(function* () {
     const memberRepository = yield* MemberRepository
 
@@ -89,7 +89,7 @@ export const OrganizationAudienceLive = OrganizationAudience.toLayer(
 An `on-demand` audience checks the one the client asked to watch:
 
 ```ts
-export const BatchAudienceLive = BatchAudience.toLayer(
+export const BatchAudienceLayer = BatchAudience.toLayer(
   Effect.gen(function* () {
     const batchRepository = yield* BatchRepository
 
@@ -112,7 +112,7 @@ export const BatchAudienceLive = BatchAudience.toLayer(
 One view, one layer: how to read rows, and which rows an event touched.
 
 ```ts
-export const NotesLive = Notes.toLayer(
+export const NotesLayer = Notes.toLayer(
   Effect.gen(function* () {
     const noteViews = yield* NoteViews
 
@@ -143,7 +143,7 @@ const AppRpcs = RpcGroup.make(RenameNote, DeleteNote, AppSync.rpc)
   .middleware(SessionMiddleware)
   .middleware(WriteConfirmationMiddleware.Rpc)
 
-const AppRpcsLive = AppRpcs.toLayer({
+const AppRpcsLayer = AppRpcs.toLayer({
   RenameNote: renameNote,
   DeleteNote: deleteNote,
   AppSync: AppSync.stream,
@@ -160,7 +160,7 @@ const NotesGroup = HttpApiGroup.make("notes")
 
 handlers.handle("AppSync", ({ payload }) => AppSync.stream(payload))
 
-const NotesGroupLive = handlers.pipe(Layer.provide(WriteConfirmationMiddleware.layerHttpApi))
+const NotesGroupLayer = handlers.pipe(Layer.provide(WriteConfirmationMiddleware.layerHttpApi))
 ```
 
 `WriteConfirmationMiddleware` ties each write to the client that made it, so that client's optimistic rows get confirmed. Like every Effect middleware it is a definition you add to the group and a layer you provide.
@@ -176,7 +176,7 @@ const NotesGroupLive = handlers.pipe(Layer.provide(WriteConfirmationMiddleware.l
 Give it storage, once:
 
 ```ts
-const SyncStorageLive = SyncStorage.layerPg
+const SyncStorageLayer = SyncStorage.layerPg
 ```
 
 It uses your `SqlClient`, so it joins your transactions.
@@ -184,7 +184,7 @@ It uses your `SqlClient`, so it joins your transactions.
 Then hand it your events where you already append them, once:
 
 ```ts
-const DomainEventsLive = DomainEvents.layer({ onAppend: [AppSync.publish] })
+const DomainEventsLayer = DomainEvents.layer({ onAppend: [AppSync.publish] })
 ```
 
 That is all. Use cases and repositories never import the library.
@@ -204,7 +204,7 @@ export class AppSyncClient extends SyncClient.Service<AppSyncClient>()("AppSyncC
   sync: AppSync,
 }) {}
 
-const AppSyncClientLive = AppSyncClient.layerRpc(AppRpcs).pipe(
+const AppSyncClientLayer = AppSyncClient.layerRpc(AppRpcs).pipe(
   Layer.provide(SyncRowStore.layerIndexedDb),
   Layer.provide(SyncLeader.layerWebLocks),
 )
@@ -251,12 +251,14 @@ Adapters for TanStack DB, `Atom`, Effect UI and plain React.
 
 ## Status
 
-Built and tested (`packages/rowcast/src/server`):
+Built and tested (`packages/rowcast/src`):
 
-- `SyncStorage`, the storage port.
-- `PgSyncStorage`, its Postgres adapter: versions assigned after commit, write confirmations, leftovers, retention.
+- `Audience.Service`, with `make` and `toLayer` (steps 2 and 5).
+- `SyncedView.make`, with `toLayer`, `changedOn` and `changed` (steps 3 and 6).
+- `Rowcast.make(...).add(...)` and `publish` (steps 4 and 8).
+- `SyncStorage`, the storage port, and `PgSyncStorage`, its Postgres adapter: versions assigned after commit, write confirmations, leftovers, retention.
 
-Not built: audiences, views, `Rowcast.make`, `publish`, the stream, the transport helpers, the write confirmation middleware, the client and its adapters, the demo.
+Not built: the stream, the transport helpers, `refreshOn`, `Audience.Public`, the write confirmation middleware, `SyncStorage.layerPg` as a name (today `PgSyncStorage.layer`), the client and its adapters, the demo.
 
 Not designed:
 
