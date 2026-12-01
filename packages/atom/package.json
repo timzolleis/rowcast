@@ -1,0 +1,24 @@
+{
+  "name": "@rowcast/atom",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@effect/vitest": "4.1.7",
+    "@types/node": "^26.6.3",
+    "effect": "4.1.7",
+    "rowcast": "workspace:*",
+    "vitest": "5.0.5"
+  },
+  "peerDependencies": {
+    "effect": "^4.1.7",
+    "rowcast": "workspace:*"
+  }
+}

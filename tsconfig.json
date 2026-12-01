@@ -11,6 +11,9 @@
       "path": "packages/effect-ui"
     },
     {
+      "path": "packages/atom"
+    },
+    {
       "path": "examples/notes"
     },
     {

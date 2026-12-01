@@ -290,6 +290,24 @@ importers:
         specifier: 8.4.0
         version: 8.4.0(@types/node@26.6.11)
 
+  packages/atom:
+    devDependencies:
+      '@effect/vitest':
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(vitest@5.0.5(@types/node@26.6.11)(vite@8.4.0(@types/node@26.6.11)))
+      '@types/node':
+        specifier: ^26.6.3
+        version: 26.6.11
+      effect:
+        specifier: 4.1.7
+        version: 4.1.7
+      rowcast:
+        specifier: workspace:*
+        version: link:../rowcast
+      vitest:
+        specifier: 5.0.5
+        version: 5.0.5(@types/node@26.6.11)(vite@8.4.0(@types/node@26.6.11))
+
   packages/effect-ui:
     devDependencies:
       '@effect/ui':
