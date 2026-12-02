@@ -1,8 +1,25 @@
 # rowcast
 
-> For [Effect](https://effect.website). Design draft: the API below is decided, most of it is not built yet. See [Status](#status).
+> For [Effect](https://effect.website) 4.2 or later. A beta: the API can still change between versions. See [Status](#status).
 
 Live rows on the client, from views you define on the server. One stream per browser. Definitions are values, implementations are layers, and the transport and the events stay yours.
+
+## Install
+
+```sh
+pnpm add @rowcast/core@beta effect
+```
+
+One package, with an entry per optional part. Each needs its own peer installed:
+
+| Entry                       | For                                   | Also install               |
+| --------------------------- | ------------------------------------- | -------------------------- |
+| `@rowcast/core`             | server and client                     |                            |
+| `@rowcast/core/sql-pg`      | wakes across servers through Postgres | `@effect/sql-pg`           |
+| `@rowcast/core/indexed-db`  | rows kept in the browser              | `@effect/platform-browser` |
+| `@rowcast/core/tanstack-db` | TanStack DB collections               | `@tanstack/db`             |
+| `@rowcast/core/effect-ui`   | Effect UI queries                     |                            |
+| `@rowcast/core/atom`        | Effect atoms                          |                            |
 
 ## Server
 
@@ -473,3 +490,11 @@ Two test files need a real Postgres: the concurrency test runs transactions at t
 ```sh
 SYNC_TEST_POSTGRES_URL=postgres://user:password@localhost:5432/postgres pnpm test
 ```
+
+### Releasing
+
+Versions come from [changesets](https://github.com/changesets/changesets), in beta mode (`.changeset/pre.json`).
+
+1. A change that users see gets a changeset: `pnpm changeset`, committed with the change.
+2. On `main`, the Release workflow opens a "Version Packages" pull request that bumps the version and writes the changelog.
+3. Merging that pull request publishes to npm, through npm's trusted publishing: no token is stored.

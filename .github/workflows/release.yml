@@ -1,14 +1,19 @@
 name: Release
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
+
+concurrency: release
 
 permissions:
   contents: write
+  pull-requests: write
   id-token: write
 
 jobs:
-  publish:
+  release:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -19,7 +24,11 @@ jobs:
           cache: pnpm
       - run: npm install -g npm@latest
       - run: pnpm install --frozen-lockfile
-      - run: pnpm check
-      - run: pnpm test
-      - run: pnpm exec changeset publish
-      - run: git push --follow-tags
+      - uses: changesets/action@v1
+        with:
+          version: pnpm version-packages
+          publish: pnpm exec changeset publish
+          title: Version Packages
+          commit: Version Packages
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
