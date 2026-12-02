@@ -16,8 +16,8 @@
     "@effect/platform-node": "4.2.0",
     "@effect/sql-pglite": "4.2.0",
     "@electric-sql/pglite": "0.5.13",
-    "effect": "4.2.0",
-    "rowcast": "workspace:*"
+    "@rowcast/core": "workspace:*",
+    "effect": "4.2.0"
   },
   "devDependencies": {
     "@effect/vitest": "4.2.0",

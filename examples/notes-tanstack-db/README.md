@@ -1,6 +1,6 @@
 # notes-tanstack-db
 
-The notes of `examples/notes` in the browser: React, TanStack DB and `rowcast/tanstack-db`, with rows kept in IndexedDB and one sync stream shared between tabs.
+The notes of `examples/notes` in the browser: React, TanStack DB and `@rowcast/core/tanstack-db`, with rows kept in IndexedDB and one sync stream shared between tabs.
 
 ## Run it
 

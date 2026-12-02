@@ -1,10 +1,10 @@
-import { syncedAction, syncedCollectionOptions } from "rowcast/tanstack-db"
+import { syncedAction, syncedCollectionOptions } from "@rowcast/core/tanstack-db"
 import { createCollection } from "@tanstack/db"
 import { Context, Effect, Layer, ManagedRuntime } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { RpcClient, RpcSerialization } from "effect/rpc"
-import { SyncClient, SyncLeader, WriteConfirmationMiddleware } from "rowcast"
-import { layerIndexedDbSyncRowStore } from "rowcast/indexed-db"
+import { SyncClient, SyncLeader, WriteConfirmationMiddleware } from "@rowcast/core"
+import { layerIndexedDbSyncRowStore } from "@rowcast/core/indexed-db"
 import { AppRpcs, AppSync, Notes, OrganizationAudience } from "rowcast-example-notes/notes-app"
 import type { Note } from "rowcast-example-notes/notes-app"
 

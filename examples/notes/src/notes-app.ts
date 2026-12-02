@@ -1,6 +1,6 @@
 import { Context, Schema } from "effect"
 import { Rpc, RpcGroup, RpcMiddleware } from "effect/rpc"
-import { Audience, Rowcast, SyncedView, WriteConfirmationMiddleware } from "rowcast"
+import { Audience, Rowcast, SyncedView, WriteConfirmationMiddleware } from "@rowcast/core"
 
 export class CurrentUser extends Context.Service<
   CurrentUser,

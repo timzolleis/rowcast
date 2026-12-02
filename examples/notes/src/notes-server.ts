@@ -5,7 +5,7 @@ import { HttpRouter } from "effect/http"
 import { RpcSerialization, RpcServer } from "effect/rpc"
 import { SqlClient } from "effect/sql"
 import { createServer } from "node:http"
-import { PgSyncStorage, RowSelection, SyncWake, WriteConfirmationMiddleware } from "rowcast"
+import { PgSyncStorage, RowSelection, SyncWake, WriteConfirmationMiddleware } from "@rowcast/core"
 import {
   AppRpcs,
   AppSync,

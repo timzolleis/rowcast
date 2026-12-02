@@ -202,12 +202,12 @@ importers:
       '@electric-sql/pglite':
         specifier: 0.5.13
         version: 0.5.13
+      '@rowcast/core':
+        specifier: workspace:*
+        version: link:../../packages/rowcast
       effect:
         specifier: 4.2.0
         version: 4.2.0
-      rowcast:
-        specifier: workspace:*
-        version: link:../../packages/rowcast
     devDependencies:
       '@effect/vitest':
         specifier: 4.2.0
@@ -221,12 +221,12 @@ importers:
 
   examples/notes-effect-ui:
     dependencies:
+      '@rowcast/core':
+        specifier: workspace:*
+        version: link:../../packages/rowcast
       effect:
         specifier: 4.2.0
         version: 4.2.0
-      rowcast:
-        specifier: workspace:*
-        version: link:../../packages/rowcast
       rowcast-example-notes:
         specifier: workspace:*
         version: link:../notes
@@ -243,6 +243,9 @@ importers:
 
   examples/notes-tanstack-db:
     dependencies:
+      '@rowcast/core':
+        specifier: workspace:*
+        version: link:../../packages/rowcast
       '@tanstack/db':
         specifier: 1.0.0-rc.1.6
         version: 1.0.0-rc.1.6(typescript@7.0.2)
@@ -258,9 +261,6 @@ importers:
       react-dom:
         specifier: 19.3.1
         version: 19.3.1(react@19.3.1)
-      rowcast:
-        specifier: workspace:*
-        version: link:../../packages/rowcast
       rowcast-example-notes:
         specifier: workspace:*
         version: link:../notes

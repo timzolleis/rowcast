@@ -1,4 +1,4 @@
-import { SyncedQuery } from "rowcast/effect-ui"
+import { SyncedQuery } from "@rowcast/core/effect-ui"
 import { Notes } from "rowcast-example-notes/notes-app"
 import { AppSyncClient } from "./notes-client.ts"
 

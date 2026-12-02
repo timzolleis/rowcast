@@ -1,7 +1,7 @@
 import { Context, Effect, Layer } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { RpcClient, RpcSerialization } from "effect/rpc"
-import { SyncClient, SyncRowStore, WriteConfirmationMiddleware } from "rowcast"
+import { SyncClient, SyncRowStore, WriteConfirmationMiddleware } from "@rowcast/core"
 import { AppRpcs, AppSync, Notes } from "./notes-app.ts"
 import type { Note } from "./notes-app.ts"
 

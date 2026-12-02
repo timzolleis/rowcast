@@ -9,12 +9,12 @@
     "test:browser": "node test/browser-check.ts"
   },
   "dependencies": {
+    "@rowcast/core": "workspace:*",
     "@tanstack/db": "1.0.0-rc.1.6",
     "@tanstack/react-db": "1.0.0-rc.1.6",
     "effect": "4.2.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "rowcast": "workspace:*",
     "rowcast-example-notes": "workspace:*"
   },
   "devDependencies": {

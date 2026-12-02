@@ -1,8 +1,8 @@
 import { Context, Effect, Layer } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { RpcClient, RpcSerialization } from "effect/rpc"
-import { SyncClient, SyncLeader, WriteConfirmationMiddleware } from "rowcast"
-import { layerIndexedDbSyncRowStore } from "rowcast/indexed-db"
+import { SyncClient, SyncLeader, WriteConfirmationMiddleware } from "@rowcast/core"
+import { layerIndexedDbSyncRowStore } from "@rowcast/core/indexed-db"
 import { AppRpcs, AppSync } from "rowcast-example-notes/notes-app"
 
 const storeName = "notes-effect-ui"

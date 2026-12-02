@@ -9,8 +9,8 @@
     "test:browser": "node test/browser-check.ts"
   },
   "dependencies": {
+    "@rowcast/core": "workspace:*",
     "effect": "4.2.0",
-    "rowcast": "workspace:*",
     "rowcast-example-notes": "workspace:*"
   },
   "devDependencies": {
