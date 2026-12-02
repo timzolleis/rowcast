@@ -10,10 +10,10 @@ import {
   SyncRowStore,
   SyncVersion,
   WatchRefused,
-} from "rowcast"
-import type { SyncMessage } from "rowcast"
+} from "../src/index.ts"
+import type { SyncMessage } from "../src/index.ts"
 import { expect, it, vi } from "vitest"
-import { syncedAction, syncedCollectionOptions } from "../src/index.ts"
+import { syncedAction, syncedCollectionOptions } from "../src/tanstack-db/index.ts"
 
 class OrganizationAudience extends Audience.Service<OrganizationAudience>()("Organization", {
   key: { organizationId: Schema.String },

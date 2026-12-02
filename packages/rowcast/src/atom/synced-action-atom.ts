@@ -1,7 +1,7 @@
 import { Effect } from "effect"
 import type { Context } from "effect"
 import { Atom } from "effect/reactivity"
-import type { AnyAudienceClass, AudienceClassValue, OptimisticRows, SyncClientService, SyncedView } from "rowcast"
+import type { AnyAudienceClass, AudienceClassValue, OptimisticRows, SyncClientService, SyncedView } from "../index.ts"
 
 export const syncedActionAtom = <
   RuntimeServices,

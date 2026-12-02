@@ -179,8 +179,8 @@ importers:
         specifier: 1.90.0
         version: 1.90.0
       effect:
-        specifier: 4.1.7
-        version: 4.1.7
+        specifier: 4.2.0
+        version: 4.2.0
       oxfmt:
         specifier: ^0.75.0
         version: 0.75.0
@@ -194,24 +194,24 @@ importers:
   examples/notes:
     dependencies:
       '@effect/platform-node':
-        specifier: 4.1.7
-        version: 4.1.7(effect@4.1.7)(redis@6.4.0)
+        specifier: 4.2.0
+        version: 4.2.0(effect@4.2.0)(redis@6.4.0)
       '@effect/sql-pglite':
-        specifier: 4.1.7
-        version: 4.1.7(effect@4.1.7)
+        specifier: 4.2.0
+        version: 4.2.0(effect@4.2.0)
       '@electric-sql/pglite':
         specifier: 0.5.13
         version: 0.5.13
       effect:
-        specifier: 4.1.7
-        version: 4.1.7
+        specifier: 4.2.0
+        version: 4.2.0
       rowcast:
         specifier: workspace:*
         version: link:../../packages/rowcast
     devDependencies:
       '@effect/vitest':
-        specifier: 4.1.7
-        version: 4.1.7(effect@4.1.7)(vitest@5.0.5(@types/node@26.6.11)(vite@8.4.0(@types/node@26.6.11)(yaml@2.9.1)))
+        specifier: 4.2.0
+        version: 4.2.0(effect@4.2.0)(vitest@5.0.5(@types/node@26.6.11)(vite@8.4.0(@types/node@26.6.11)(yaml@2.9.1)))
       '@types/node':
         specifier: ^26.6.3
         version: 26.6.11
@@ -221,15 +221,9 @@ importers:
 
   examples/notes-effect-ui:
     dependencies:
-      '@effect/ui':
-        specifier: https://pkg.pr.new/Effect-TS/ui/@effect/ui@9a74c82
-        version: https://pkg.pr.new/Effect-TS/ui/@effect/ui@9a74c82(effect@4.1.7)
-      '@rowcast/effect-ui':
-        specifier: workspace:*
-        version: link:../../packages/effect-ui
       effect:
-        specifier: 4.1.7
-        version: 4.1.7
+        specifier: 4.2.0
+        version: 4.2.0
       rowcast:
         specifier: workspace:*
         version: link:../../packages/rowcast
@@ -249,9 +243,6 @@ importers:
 
   examples/notes-tanstack-db:
     dependencies:
-      '@rowcast/tanstack-db':
-        specifier: workspace:*
-        version: link:../../packages/tanstack-db
       '@tanstack/db':
         specifier: 1.0.0-rc.1.6
         version: 1.0.0-rc.1.6(typescript@7.0.2)
@@ -259,8 +250,8 @@ importers:
         specifier: 1.0.0-rc.1.6
         version: 1.0.0-rc.1.6(react@19.3.1)(typescript@7.0.2)
       effect:
-        specifier: 4.1.7
-        version: 4.1.7
+        specifier: 4.2.0
+        version: 4.2.0
       react:
         specifier: 19.3.1
         version: 19.3.1
@@ -293,65 +284,29 @@ importers:
         specifier: 8.4.0
         version: 8.4.0(@types/node@26.6.11)(yaml@2.9.1)
 
-  packages/atom:
-    devDependencies:
-      '@effect/vitest':
-        specifier: 4.1.7
-        version: 4.1.7(effect@4.1.7)(vitest@5.0.5(@types/node@26.6.11)(vite@8.4.0(@types/node@26.6.11)(yaml@2.9.1)))
-      '@types/node':
-        specifier: ^26.6.3
-        version: 26.6.11
-      effect:
-        specifier: 4.1.7
-        version: 4.1.7
-      rowcast:
-        specifier: workspace:*
-        version: link:../rowcast
-      vitest:
-        specifier: 5.0.5
-        version: 5.0.5(@types/node@26.6.11)(vite@8.4.0(@types/node@26.6.11)(yaml@2.9.1))
-
-  packages/effect-ui:
-    devDependencies:
-      '@effect/ui':
-        specifier: https://pkg.pr.new/Effect-TS/ui/@effect/ui@9a74c82
-        version: https://pkg.pr.new/Effect-TS/ui/@effect/ui@9a74c82(effect@4.1.7)
-      '@effect/vitest':
-        specifier: 4.1.7
-        version: 4.1.7(effect@4.1.7)(vitest@5.0.5(@types/node@26.6.11)(vite@8.4.0(@types/node@26.6.11)(yaml@2.9.1)))
-      '@types/node':
-        specifier: ^26.6.3
-        version: 26.6.11
-      effect:
-        specifier: 4.1.7
-        version: 4.1.7
-      rowcast:
-        specifier: workspace:*
-        version: link:../rowcast
-      vitest:
-        specifier: 5.0.5
-        version: 5.0.5(@types/node@26.6.11)(vite@8.4.0(@types/node@26.6.11)(yaml@2.9.1))
-
   packages/rowcast:
     devDependencies:
       '@effect/platform-browser':
-        specifier: 4.1.7
-        version: 4.1.7(effect@4.1.7)
+        specifier: 4.2.0
+        version: 4.2.0(effect@4.2.0)
       '@effect/platform-node':
-        specifier: 4.1.7
-        version: 4.1.7(effect@4.1.7)(redis@6.4.0)
+        specifier: 4.2.0
+        version: 4.2.0(effect@4.2.0)(redis@6.4.0)
       '@effect/sql-pg':
-        specifier: 4.1.7
-        version: 4.1.7(effect@4.1.7)
+        specifier: 4.2.0
+        version: 4.2.0(effect@4.2.0)
       '@effect/sql-pglite':
-        specifier: 4.1.7
-        version: 4.1.7(effect@4.1.7)
+        specifier: 4.2.0
+        version: 4.2.0(effect@4.2.0)
       '@effect/vitest':
-        specifier: 4.1.7
-        version: 4.1.7(effect@4.1.7)(vitest@5.0.5(@types/node@26.6.11)(vite@8.4.0(@types/node@26.6.11)(yaml@2.9.1)))
+        specifier: 4.2.0
+        version: 4.2.0(effect@4.2.0)(vitest@5.0.5(@types/node@26.6.11)(vite@8.4.0(@types/node@26.6.11)(yaml@2.9.1)))
       '@electric-sql/pglite':
         specifier: 0.5.13
         version: 0.5.13
+      '@tanstack/db':
+        specifier: 1.0.0-rc.1.6
+        version: 1.0.0-rc.1.6(typescript@7.0.2)
       '@types/node':
         specifier: ^26.6.3
         version: 26.6.11
@@ -359,35 +314,14 @@ importers:
         specifier: ^8.11.10
         version: 8.23.1
       effect:
-        specifier: 4.1.7
-        version: 4.1.7
+        specifier: 4.2.0
+        version: 4.2.0
       fake-indexeddb:
         specifier: 6.2.8
         version: 6.2.8
       pg:
         specifier: 8.23.1
         version: 8.23.1
-      vitest:
-        specifier: 5.0.5
-        version: 5.0.5(@types/node@26.6.11)(vite@8.4.0(@types/node@26.6.11)(yaml@2.9.1))
-
-  packages/tanstack-db:
-    devDependencies:
-      '@effect/vitest':
-        specifier: 4.1.7
-        version: 4.1.7(effect@4.1.7)(vitest@5.0.5(@types/node@26.6.11)(vite@8.4.0(@types/node@26.6.11)(yaml@2.9.1)))
-      '@tanstack/db':
-        specifier: 1.0.0-rc.1.6
-        version: 1.0.0-rc.1.6(typescript@7.0.2)
-      '@types/node':
-        specifier: ^26.6.3
-        version: 26.6.11
-      effect:
-        specifier: 4.1.7
-        version: 4.1.7
-      rowcast:
-        specifier: workspace:*
-        version: link:../rowcast
       vitest:
         specifier: 5.0.5
         version: 5.0.5(@types/node@26.6.11)(vite@8.4.0(@types/node@26.6.11)(yaml@2.9.1))
@@ -463,33 +397,33 @@ packages:
     resolution: {integrity: sha512-tEj8X2No2A1c9NDnZECxiiJ8TP3vmFlN9tLlLeSaMqVW4tUmVG2R4qpv/eP4zymWxnymYLkLcIYVV0VcWj3RCQ==}
     engines: {node: '>= 20.12.0'}
 
-  '@effect/platform-browser@4.1.7':
-    resolution: {integrity: sha512-fvEGHHgsr4mJsLYkF+vCv+Uv5s1YtBzlUqcg5TNzxVA8WXEAkbOh4v/h1551VhtVai/3h0Pq9fkpJ1duBTxTnw==}
+  '@effect/platform-browser@4.2.0':
+    resolution: {integrity: sha512-9rU28t5eEv7tJR+NMIZc6NlrCTtflaKtK2Jnfffkz7LU10Z0ZSI204q3O4R8lyLjRl3OmIyz7g+xXSoM1TcglQ==}
     peerDependencies:
-      effect: ^4.1.7
+      effect: ^4.2.0
 
-  '@effect/platform-node-shared@4.1.7':
-    resolution: {integrity: sha512-EDnlB5zL6EW0ahVAeQAUtpuMHc/0yruMLKBsX3nC4Zn3PuG4McWv2A6Rvdk2OUSFM/OFTCclt3sKWNCvk3pEUw==}
+  '@effect/platform-node-shared@4.2.0':
+    resolution: {integrity: sha512-jDUwIMXXv+K0cGVg/3P/rFeDNbmPZw1gMwLBXIl8YWo4tExNtE2BI6fSpiFG2ivF8vQ80ee9IZZ0D2YMoTXIEg==}
     engines: {node: '>=22.19.0'}
     peerDependencies:
-      effect: ^4.1.7
+      effect: ^4.2.0
 
-  '@effect/platform-node@4.1.7':
-    resolution: {integrity: sha512-+hWmfkd5QtfeDKdCnyf+Vs/XK6lnNCfwXWMXWb6YOAyhAQC6qBvHNR5Tx6Lkk8l33eL8xAalHexXF64jL8ABiQ==}
+  '@effect/platform-node@4.2.0':
+    resolution: {integrity: sha512-WkG7WrPHMqwt4qEZJ7areQD3jrCqErPsfcwpi/qqgC2aw5ylkIf5iabNxKxzVyyqkkrM6Dmp5BKwZZ+9SXQKHw==}
     engines: {node: '>=22.19.0'}
     peerDependencies:
-      effect: ^4.1.7
+      effect: ^4.2.0
       redis: '>=5.1.0 <7.0.0'
 
-  '@effect/sql-pg@4.1.7':
-    resolution: {integrity: sha512-rVt9TItjhfxC7IURYpSD7J9tq4Ylvd2WgJO5zqMecnps4TgFjsUIAg+/T87dwLjV0nLlhKexlfpRAxrOEt4jhg==}
+  '@effect/sql-pg@4.2.0':
+    resolution: {integrity: sha512-NDVY4mmoD3xU2QYH7lfafWYPRkAKwsIJWjEY1bEl0FybMqrjDBs+/P2jxbSpH9yoPu7Luq8/E9b+4sAefelTzQ==}
     peerDependencies:
-      effect: ^4.1.7
+      effect: ^4.2.0
 
-  '@effect/sql-pglite@4.1.7':
-    resolution: {integrity: sha512-k68BCOvk3hIlxBELo/ecnWYmZsaaUqRapL/XR26jOjiDO7hcYe51hNALerr7XYPl6JR634J+4Pw80xShrLbPRg==}
+  '@effect/sql-pglite@4.2.0':
+    resolution: {integrity: sha512-eiom/2vnlpUPazrCcjzPvJ5w8vyYegN2tQnQgHxddkK4IA/qd4S1dLiDIQrcSkrZrJ+n1i7kmQBP5oKXLZFFgg==}
     peerDependencies:
-      effect: ^4.1.7
+      effect: ^4.2.0
 
   '@effect/tsgo-darwin-arm64@0.63.0':
     resolution: {integrity: sha512-KBvYatuEol71+i+BERWuDRU9XE+4sTK78N83Ko6VNF5gy6yXiujj/bgtWs2P3cDGXsevAV6L+HtpuAWjAQKC6Q==}
@@ -530,16 +464,10 @@ packages:
     resolution: {integrity: sha512-bRbvVj+YLE/nBmcBWGAwsul3mjEYlqqOmWMxvwSVKq/oNnJEuZYgi2OFDeUf7q49E2g3w+oMHMWyN2QayZ77RQ==}
     hasBin: true
 
-  '@effect/ui@https://pkg.pr.new/Effect-TS/ui/@effect/ui@9a74c82':
-    resolution: {integrity: sha512-NWpUOSgnBrGWucyyeeN10r/F8CuUrTZjkt6h518n++mvXsNNBkvVKx79VgTYmpD5DbsN2J5M42Yug7NpJtD5YA==, tarball: https://pkg.pr.new/Effect-TS/ui/@effect/ui@9a74c82}
-    version: 0.0.0
+  '@effect/vitest@4.2.0':
+    resolution: {integrity: sha512-Aifs7PrGY+6tSYrUjHsnWsdA/DY3RmPiwom0kIbF4U7pf3KwVPe5OllrBhUTQabdFiS4+trc76rPbPEwQBWIfA==}
     peerDependencies:
-      effect: ^4.1.4
-
-  '@effect/vitest@4.1.7':
-    resolution: {integrity: sha512-4Rj7db3Zol7HtCkuQ2KZ26KrbIWIKAS2rpvH5s3drB1sMZh93nSaK6zXZ6EOtMtWl2CM/flz7tJ8ADaMCRHUWw==}
-    peerDependencies:
-      effect: ^4.1.7
+      effect: ^4.2.0
       vitest: '>=5.0.0 <6.0.0'
 
   '@electric-sql/pglite@0.5.13':
@@ -1210,8 +1138,8 @@ packages:
     resolution: {integrity: sha512-Btj2BOOO83o3WyH59e8MgXsxEQVcarkUOpEYrubB0urwnN10yQ364rsiByU11nZlqWYZm05i/of7io4mzihBtQ==}
     engines: {node: '>=8'}
 
-  effect@4.1.7:
-    resolution: {integrity: sha512-8QUe2XO3auHF5r7+bfIDWxyXlLA0sso4Sia1QYP+vrYA7qb3sq1u2eJmhyXGmKc8yZ+TY2SNxPozeMdyKmWing==}
+  effect@4.2.0:
+    resolution: {integrity: sha512-F5lnrhVrAME4UWzeguo4Wi7PEKzWB9hLWa23FU1ZN5j3mY0EgJkLw0Oi+7Xu06IS+ek6Lyhop1lT3mN0+f6yvQ==}
 
   es-module-lexer@2.3.2:
     resolution: {integrity: sha512-poHGpORABojJJucnV9KbOavETW8lBVnphkW77ER5/BQ5Fz7oXSoCNek7IH3vR5nRjdsEz926ibFYX8KtLQmdyw==}
@@ -1768,37 +1696,37 @@ snapshots:
       fast-wrap-ansi: 0.2.2
       sisteransi: 2.0.1
 
-  '@effect/platform-browser@4.1.7(effect@4.1.7)':
+  '@effect/platform-browser@4.2.0(effect@4.2.0)':
     dependencies:
-      effect: 4.1.7
+      effect: 4.2.0
 
-  '@effect/platform-node-shared@4.1.7(effect@4.1.7)':
+  '@effect/platform-node-shared@4.2.0(effect@4.2.0)':
     dependencies:
       '@types/ws': 8.18.2
-      effect: 4.1.7
+      effect: 4.2.0
       ws: 8.23.1
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
 
-  '@effect/platform-node@4.1.7(effect@4.1.7)(redis@6.4.0)':
+  '@effect/platform-node@4.2.0(effect@4.2.0)(redis@6.4.0)':
     dependencies:
-      '@effect/platform-node-shared': 4.1.7(effect@4.1.7)
-      effect: 4.1.7
+      '@effect/platform-node-shared': 4.2.0(effect@4.2.0)
+      effect: 4.2.0
       redis: 6.4.0
       undici: 8.14.0
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
 
-  '@effect/sql-pg@4.1.7(effect@4.1.7)':
+  '@effect/sql-pg@4.2.0(effect@4.2.0)':
     dependencies:
-      effect: 4.1.7
+      effect: 4.2.0
 
-  '@effect/sql-pglite@4.1.7(effect@4.1.7)':
+  '@effect/sql-pglite@4.2.0(effect@4.2.0)':
     dependencies:
       '@electric-sql/pglite': 0.5.17
-      effect: 4.1.7
+      effect: 4.2.0
 
   '@effect/tsgo-darwin-arm64@0.63.0':
     optional: true
@@ -1831,13 +1759,9 @@ snapshots:
       '@effect/tsgo-win32-arm64': 0.63.0
       '@effect/tsgo-win32-x64': 0.63.0
 
-  '@effect/ui@https://pkg.pr.new/Effect-TS/ui/@effect/ui@9a74c82(effect@4.1.7)':
+  '@effect/vitest@4.2.0(effect@4.2.0)(vitest@5.0.5(@types/node@26.6.11)(vite@8.4.0(@types/node@26.6.11)(yaml@2.9.1)))':
     dependencies:
-      effect: 4.1.7
-
-  '@effect/vitest@4.1.7(effect@4.1.7)(vitest@5.0.5(@types/node@26.6.11)(vite@8.4.0(@types/node@26.6.11)(yaml@2.9.1)))':
-    dependencies:
-      effect: 4.1.7
+      effect: 4.2.0
       vitest: 5.0.5(@types/node@26.6.11)(vite@8.4.0(@types/node@26.6.11)(yaml@2.9.1))
 
   '@electric-sql/pglite@0.5.13': {}
@@ -2215,7 +2139,7 @@ snapshots:
 
   detect-libc@2.1.2: {}
 
-  effect@4.1.7: {}
+  effect@4.2.0: {}
 
   es-module-lexer@2.3.2: {}
 

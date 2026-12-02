@@ -1,6 +1,6 @@
 # Notes in the browser, with Effect UI
 
-A small notes app on [`@effect/ui`](https://github.com/Effect-TS/ui) that runs rowcast's browser pieces in a real browser: the IndexedDB row store, `SyncLeader` across tabs, and the `@rowcast/effect-ui` adapter. It talks to the notes server of `examples/notes` (organization `org_1`, one demo user).
+A small notes app on `effect/ui` (Effect 4.2) that runs rowcast's browser pieces in a real browser: the IndexedDB row store, `SyncLeader` across tabs, and the `rowcast/effect-ui` adapter. It talks to the notes server of `examples/notes` (organization `org_1`, one demo user).
 
 The app is client only: `BrowserHost.mount` renders it into `#app`, with no server rendering.
 

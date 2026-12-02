@@ -1,4 +1,4 @@
-import { Command } from "@effect/ui"
+import { Command } from "effect/ui"
 import { Effect, Schema } from "effect"
 import { Notes, OrganizationAudience } from "rowcast-example-notes/notes-app"
 import { AppRpcClient, AppSyncClient } from "./notes-client.ts"

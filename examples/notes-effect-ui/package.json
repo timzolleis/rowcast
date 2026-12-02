@@ -9,9 +9,7 @@
     "test:browser": "node test/browser-check.ts"
   },
   "dependencies": {
-    "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@9a74c82",
-    "@rowcast/effect-ui": "workspace:*",
-    "effect": "4.1.7",
+    "effect": "4.2.0",
     "rowcast": "workspace:*",
     "rowcast-example-notes": "workspace:*"
   },

@@ -1,4 +1,4 @@
-import { BrowserHost } from "@effect/ui/html"
+import { BrowserHost } from "effect/ui/html"
 import { Effect, Layer } from "effect"
 import { notesClientLayer } from "./notes-client.ts"
 import { NotesPage } from "./notes-page.ts"

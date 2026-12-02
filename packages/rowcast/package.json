@@ -12,7 +12,10 @@
   "exports": {
     ".": "./src/index.ts",
     "./indexed-db": "./src/indexed-db.ts",
-    "./sql-pg": "./src/server/pg-sync-wake.ts"
+    "./sql-pg": "./src/server/pg-sync-wake.ts",
+    "./atom": "./src/atom/index.ts",
+    "./effect-ui": "./src/effect-ui/index.ts",
+    "./tanstack-db": "./src/tanstack-db/index.ts"
   },
   "publishConfig": {
     "exports": {
@@ -27,6 +30,18 @@
       "./sql-pg": {
         "types": "./dist/server/pg-sync-wake.d.ts",
         "default": "./dist/server/pg-sync-wake.js"
+      },
+      "./atom": {
+        "types": "./dist/atom/index.d.ts",
+        "default": "./dist/atom/index.js"
+      },
+      "./effect-ui": {
+        "types": "./dist/effect-ui/index.d.ts",
+        "default": "./dist/effect-ui/index.js"
+      },
+      "./tanstack-db": {
+        "types": "./dist/tanstack-db/index.d.ts",
+        "default": "./dist/tanstack-db/index.js"
       }
     },
     "access": "public"
@@ -37,29 +52,34 @@
     "test": "vitest run"
   },
   "devDependencies": {
-    "@effect/platform-browser": "4.1.7",
-    "@effect/platform-node": "4.1.7",
-    "@effect/sql-pg": "4.1.7",
-    "@effect/sql-pglite": "4.1.7",
-    "@effect/vitest": "4.1.7",
+    "@effect/platform-browser": "4.2.0",
+    "@effect/platform-node": "4.2.0",
+    "@effect/sql-pg": "4.2.0",
+    "@effect/sql-pglite": "4.2.0",
+    "@effect/vitest": "4.2.0",
     "@electric-sql/pglite": "0.5.13",
+    "@tanstack/db": "1.0.0-rc.1.6",
     "@types/node": "^26.6.3",
     "@types/pg": "^8.11.10",
-    "effect": "4.1.7",
+    "effect": "4.2.0",
     "fake-indexeddb": "6.2.8",
     "pg": "8.23.1",
     "vitest": "5.0.5"
   },
   "peerDependencies": {
-    "@effect/platform-browser": "^4.1.7",
-    "@effect/sql-pg": "^4.1.7",
-    "effect": "^4.1.7"
+    "@effect/platform-browser": "^4.2.0",
+    "@effect/sql-pg": "^4.2.0",
+    "@tanstack/db": ">=1.0.0-rc.1.6",
+    "effect": "^4.2.0"
   },
   "peerDependenciesMeta": {
     "@effect/sql-pg": {
       "optional": true
     },
     "@effect/platform-browser": {
+      "optional": true
+    },
+    "@tanstack/db": {
       "optional": true
     }
   }

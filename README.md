@@ -319,7 +319,7 @@ Each call runs in a span, `SyncClient.action`, with `send` inside it. Effect's R
 
 ### 4. Use it in your UI
 
-**TanStack DB** (`@rowcast/tanstack-db`): a collection per view and audience, and actions as plain functions.
+**TanStack DB** (`rowcast/tanstack-db`): a collection per view and audience, and actions as plain functions.
 
 ```ts
 const runtime = ManagedRuntime.make(AppClientLayer)
@@ -352,7 +352,7 @@ await renameNote({ noteId, title })
 - A collection of an `on-demand` audience watches it while it has subscribers.
 - Rows are the view's decoded type. TanStack DB orders objects by identity, so sort on strings and numbers.
 
-**Effect UI** (`@rowcast/effect-ui`): a stream query per view; the audience's key is the query's args.
+**Effect UI** (`rowcast/effect-ui`): a stream query per view; the audience's key is the query's args.
 
 ```ts
 export class NotesQuery extends SyncedQuery.Service<NotesQuery>()("notes/NotesQuery", {
@@ -371,9 +371,9 @@ NotesQuery.layer.pipe(Layer.provide(AppSyncClientLayer))
 - An `on-demand` audience stays watched for 5 minutes after the last component that reads it leaves (the query cache's default). Set `idleTimeToLive` in the definition to change it; `tags` and `reactivityKeys` pass through to the stream query too.
 - A write is a plain `Command.Service` whose `toLayer` returns `syncClient.action(...)`. rowcast owns the optimistic rows, so the query's own patches stay unused.
 - A Command run ends with the component that issued it: a write issued from a component that unmounts, such as a dialog's form, is interrupted and its optimistic row is dropped. Issue writes from a component that outlives the form.
-- `@effect/ui` is version 0.0.0; the adapter is built against one build of it.
+- `effect/ui` ships with Effect since 4.2.0; the adapter needs no extra package.
 
-**Atom** (`@rowcast/atom`): an atom per view and audience, and a function atom per action, on Effect's atoms (`effect/reactivity`).
+**Atom** (`rowcast/atom`): an atom per view and audience, and a function atom per action, on Effect's atoms (`effect/reactivity`).
 
 ```ts
 const memoMap = Layer.makeMemoMapUnsafe()
@@ -438,8 +438,8 @@ Built and tested (`packages/rowcast/src`):
 - `SyncLeader.layerBrowser`: tabs share one stream through Web Locks, a `BroadcastChannel` and the shared store. Tested with two clients in one process, on Node's own Web Locks and `BroadcastChannel`, and in Chromium by the browser examples: one stream for two tabs, a watch and an action in the second tab, and takeover when the first tab closes. In Node, with page events dispatched by the test: the tab that holds the stream gives it up on `pagehide` and the other tab takes over, it leads again after `pageshow`, and a `freeze` releases the leader lock before the event's microtasks end, that is before the page freezes.
 - The whole path over real HTTP: `examples/notes` has a test with two clients against one server.
 - `AppSync.endpoint(path)`, `AppSync.handleEndpoint`, `WriteConfirmationMiddleware.HttpApi` on both sides and `SyncClient.layerHttpApi`, tested over real HTTP with SSE: an action shows its optimistic row, then the server's row, and a row with a `DateTimeUtc` field arrives as a `DateTime`. The endpoint's keep-alive is 15 seconds unless given.
-- `syncClient.watchChanges`, `@rowcast/tanstack-db` (`syncedCollectionOptions`, `syncedAction`) and `@rowcast/effect-ui` (`SyncedQuery.Service`), each tested in Node against a client fed with hand-made frames: first load, later changes, an optimistic row, a refused audience, and an on-demand watch that ends after the query's `idleTimeToLive`.
-- `@rowcast/atom` (`syncedAtomFamily`, `syncedActionAtom`), tested the same way with an `AtomRegistry` and no React: also a failed send, two overlapping actions that both complete, a write that outlives its last reader, a client that outlives its last atom, a `ManagedRuntime` sharing the client through one memo map, and an on-demand watch that ends after the registry's idle time.
+- `syncClient.watchChanges`, `rowcast/tanstack-db` (`syncedCollectionOptions`, `syncedAction`) and `rowcast/effect-ui` (`SyncedQuery.Service`), each tested in Node against a client fed with hand-made frames: first load, later changes, an optimistic row, a refused audience, and an on-demand watch that ends after the query's `idleTimeToLive`.
+- `rowcast/atom` (`syncedAtomFamily`, `syncedActionAtom`), tested the same way with an `AtomRegistry` and no React: also a failed send, two overlapping actions that both complete, a write that outlives its last reader, a client that outlives its last atom, a `ManagedRuntime` sharing the client through one memo map, and an on-demand watch that ends after the registry's idle time.
 - Two browser examples on the terminal example's server, `examples/notes-tanstack-db` (React, TanStack DB) and `examples/notes-effect-ui`. Each has a Playwright check (`test:browser`, Chromium only, not part of `pnpm test`) with two tabs: a note added in one tab shows in the other, a rename too, a reload shows the rows from IndexedDB with the network blocked, one tab holds the stream, and the other takes over when it closes.
 - Reconnects: a stream that ends is opened again after 1 second; while it keeps ending within 10 seconds and without a message, the delay doubles up to 30 seconds.
 - Compile errors, each with a test: an RPC group or an `HttpApi` that lacks the sync stream, or has a write without the write confirmation middleware, is refused by `layerRpc` and `layerHttpApi`.

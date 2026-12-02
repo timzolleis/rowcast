@@ -1,6 +1,6 @@
 import { Effect } from "effect"
 import type { Context, ManagedRuntime } from "effect"
-import type { AnyAudienceClass, AudienceClassValue, OptimisticRows, SyncClientService, SyncedView } from "rowcast"
+import type { AnyAudienceClass, AudienceClassValue, OptimisticRows, SyncClientService, SyncedView } from "../index.ts"
 
 export const syncedAction =
   <

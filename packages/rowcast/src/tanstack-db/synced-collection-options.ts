@@ -1,7 +1,13 @@
 import type { CollectionConfig } from "@tanstack/db"
 import { Cause, Effect, Exit, Stream } from "effect"
 import type { Context, ManagedRuntime } from "effect"
-import type { AnyAudienceClass, AudienceClassValue, SyncClientService, SyncedView, WatchedRowsChange } from "rowcast"
+import type {
+  AnyAudienceClass,
+  AudienceClassValue,
+  SyncClientService,
+  SyncedView,
+  WatchedRowsChange,
+} from "../index.ts"
 
 export const syncedCollectionOptions = <
   RuntimeServices,

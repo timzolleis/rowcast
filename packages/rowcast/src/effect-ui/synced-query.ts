@@ -1,9 +1,15 @@
-import { Query } from "@effect/ui"
+import { Query } from "effect/ui"
 import { Effect, Schema } from "effect"
 import type { Context, Duration } from "effect"
 import type { Reactivity } from "effect/reactivity"
-import { WatchRefused } from "rowcast"
-import type { AnyAudienceClass, AudienceClassValue, AudienceKeyFields, SyncClientService, SyncedView } from "rowcast"
+import { WatchRefused } from "../index.ts"
+import type {
+  AnyAudienceClass,
+  AudienceClassValue,
+  AudienceKeyFields,
+  SyncClientService,
+  SyncedView,
+} from "../index.ts"
 
 type KeyedAudienceClass = AnyAudienceClass & { readonly keyFields: AudienceKeyFields }
 

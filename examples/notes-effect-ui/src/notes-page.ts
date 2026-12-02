@@ -1,5 +1,5 @@
-import { Command, Component, UiSchema } from "@effect/ui"
-import { Html, HtmlCommand } from "@effect/ui/html"
+import { Command, Component, UiSchema } from "effect/ui"
+import { Html, HtmlCommand } from "effect/ui/html"
 import { Array as Arr, Order, Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import type { Note } from "rowcast-example-notes/notes-app"

@@ -1,4 +1,4 @@
-import { Query } from "@effect/ui"
+import { Query } from "effect/ui"
 import { expect, it } from "@effect/vitest"
 import { Context, Data, Deferred, Effect, Layer, Queue, Schedule, Schema, Stream } from "effect"
 import {
@@ -11,9 +11,9 @@ import {
   SyncRowStore,
   SyncVersion,
   WatchRefused,
-} from "rowcast"
-import type { SyncMessage } from "rowcast"
-import { SyncedQuery } from "../src/index.ts"
+} from "../src/index.ts"
+import type { SyncMessage } from "../src/index.ts"
+import { SyncedQuery } from "../src/effect-ui/index.ts"
 
 class OrganizationAudience extends Audience.Service<OrganizationAudience>()("Organization", {
   key: { organizationId: Schema.String },

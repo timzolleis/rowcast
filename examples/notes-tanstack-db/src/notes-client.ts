@@ -1,4 +1,4 @@
-import { syncedAction, syncedCollectionOptions } from "@rowcast/tanstack-db"
+import { syncedAction, syncedCollectionOptions } from "rowcast/tanstack-db"
 import { createCollection } from "@tanstack/db"
 import { Context, Effect, Layer, ManagedRuntime } from "effect"
 import { FetchHttpClient } from "effect/http"

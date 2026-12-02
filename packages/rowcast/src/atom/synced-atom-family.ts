@@ -1,7 +1,7 @@
 import { Effect, Stream } from "effect"
 import type { Context } from "effect"
 import { AsyncResult, Atom } from "effect/reactivity"
-import type { AnyAudienceClass, AudienceClassValue, SyncClientService, SyncedView } from "rowcast"
+import type { AnyAudienceClass, AudienceClassValue, SyncClientService, SyncedView } from "../index.ts"
 
 const settledWhileOpen = <Value, Failure>(
   watchResult: AsyncResult.AsyncResult<Value, Failure>,

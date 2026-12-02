@@ -19,7 +19,7 @@
     "@effect/tsgo": "0.63.0",
     "@maschwenk/tsrslint": "0.1.6",
     "@oxlint/plugins": "1.90.0",
-    "effect": "4.1.7",
+    "effect": "4.2.0",
     "oxfmt": "^0.75.0",
     "oxlint": "1.90.0",
     "typescript": "7.0.2"
