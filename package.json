@@ -9,9 +9,13 @@
     "format:check": "oxfmt --check",
     "typecheck": "effect-tsgo tsrs -b",
     "test": "pnpm -r --workspace-concurrency=1 test",
-    "prepare": "effect-tsgo patch --typescript"
+    "prepare": "effect-tsgo patch --typescript",
+    "changeset": "changeset",
+    "version-packages": "changeset version",
+    "release": "pnpm check && pnpm test && changeset publish"
   },
   "devDependencies": {
+    "@changesets/cli": "^3.1.0",
     "@effect/tsgo": "0.63.0",
     "@maschwenk/tsrslint": "0.1.6",
     "@oxlint/plugins": "1.90.0",

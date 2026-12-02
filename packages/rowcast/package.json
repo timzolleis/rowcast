@@ -1,8 +1,12 @@
 {
   "name": "rowcast",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.0.1-beta.0",
+  "description": "Synced rows for Effect apps: views, audiences, optimistic writes.",
   "license": "MIT",
+  "files": [
+    "dist",
+    "src"
+  ],
   "type": "module",
   "sideEffects": false,
   "exports": {
@@ -10,7 +14,26 @@
     "./indexed-db": "./src/indexed-db.ts",
     "./sql-pg": "./src/server/pg-sync-wake.ts"
   },
+  "publishConfig": {
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "./indexed-db": {
+        "types": "./dist/indexed-db.d.ts",
+        "default": "./dist/indexed-db.js"
+      },
+      "./sql-pg": {
+        "types": "./dist/server/pg-sync-wake.d.ts",
+        "default": "./dist/server/pg-sync-wake.js"
+      }
+    },
+    "access": "public"
+  },
   "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json && cp ../../README.md ../../LICENSE .",
+    "prepack": "pnpm build",
     "test": "vitest run"
   },
   "devDependencies": {
