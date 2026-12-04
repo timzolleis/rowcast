@@ -5,8 +5,8 @@ import { TestClock } from "effect/testing"
 import { SqlClient } from "effect/sql"
 import { CurrentClientWrite } from "../src/current-client-write.ts"
 import { RowSelection } from "../src/row-selection.ts"
-import { PgSyncStorage } from "../src/server/pg-sync-storage.ts"
-import { SyncStorage, SyncStorageError } from "../src/server/sync-storage.ts"
+import { migratedPgSyncStore } from "./fixtures/pg-sync-store.ts"
+import { SyncStore, SyncStoreError } from "../src/server/sync-store.ts"
 import { messageBufferSize, openSyncStream } from "../src/server/sync-stream.ts"
 import type { ViewAudienceReader } from "../src/server/sync-stream.ts"
 import { SyncWake } from "../src/server/sync-wake.ts"
@@ -28,7 +28,7 @@ const TestLayer = Layer.mergeAll(
   DocumentsLayer,
   OrganizationAudienceLayer,
   BatchAudienceLayer,
-  PgSyncStorage.layer,
+  migratedPgSyncStore(),
 ).pipe(Layer.provideMerge(Layer.mergeAll(PgliteClient.layer(), SyncWake.layerMemory, AppStore.layer)))
 
 const currentUser = CurrentUser.of({ userId: "user_1", organizationIds: ["org_1"], readableBatchIds: ["batch_1"] })
@@ -89,12 +89,12 @@ layer(TestLayer)("Rowcast.stream", (it) => {
     Effect.gen(function* () {
       yield* reset
 
-      const syncStorage = yield* SyncStorage
+      const syncStore = yield* SyncStore
 
       yield* writeNote({ noteId: "note_1", title: "One" })
       yield* TestClock.adjust("31 days")
       yield* writeNote({ noteId: "note_2", title: "Two" })
-      yield* syncStorage.deleteRecordsOlderThan(Duration.days(30))
+      yield* syncStore.prune(Duration.days(30))
 
       const [staleClientFrame] = yield* firstMessages({ ...emptyRequest, cursors: [notesCursor(0)] }, 1)
       const [currentClientFrame] = yield* firstMessages({ ...emptyRequest, cursors: [notesCursor(1)] }, 1)
@@ -301,14 +301,14 @@ layer(TestLayer)("Rowcast.stream", (it) => {
     Effect.gen(function* () {
       yield* reset
 
-      const syncStorage = yield* SyncStorage
+      const syncStore = yield* SyncStore
 
       yield* writeNote({ noteId: "note_1", title: "One" }).pipe(
         Effect.provideService(CurrentClientWrite, Option.some({ clientId: "client_1", writeId: "write_1" })),
       )
 
-      yield* syncStorage.recordFinishedWrite({ clientId: "client_1", writeId: "write_1" })
-      yield* syncStorage.recordFinishedWrite({ clientId: "client_1", writeId: "write_2" })
+      yield* syncStore.finishWrite({ clientId: "client_1", writeId: "write_1" })
+      yield* syncStore.finishWrite({ clientId: "client_1", writeId: "write_2" })
 
       const messages = yield* firstMessages(
         { ...emptyRequest, unconfirmedWriteIds: ["write_1", "write_2", "write_3"] },
@@ -326,20 +326,20 @@ layer(TestLayer)("Rowcast.stream", (it) => {
     }),
   )
 
-  it.effect("a storage error ends the stream instead of failing it", () =>
+  it.effect("a store error ends the stream instead of failing it", () =>
     Effect.gen(function* () {
       yield* reset
 
-      const syncStorage = yield* SyncStorage
+      const syncStore = yield* SyncStore
 
-      const failingStorage = SyncStorage.of({
-        ...syncStorage,
-        getFinishedWriteSequence: () => Effect.fail(new SyncStorageError()),
+      const failingStore = SyncStore.of({
+        ...syncStore,
+        finishedWrites: () => Effect.fail(new SyncStoreError()),
       })
 
       const streamExit = yield* AppSync.stream(emptyRequest).pipe(
         Stream.runCollect,
-        Effect.provideService(SyncStorage, failingStorage),
+        Effect.provideService(SyncStore, failingStore),
         Effect.provideService(CurrentUser, currentUser),
         Effect.exit,
       )
@@ -348,21 +348,21 @@ layer(TestLayer)("Rowcast.stream", (it) => {
     }),
   )
 
-  it.effect("a storage error while changes are read ends the stream after the frames already sent", () =>
+  it.effect("a store error while changes are read ends the stream after the frames already sent", () =>
     Effect.gen(function* () {
       yield* reset
       yield* writeNote({ noteId: "note_1", title: "One" })
 
-      const syncStorage = yield* SyncStorage
+      const syncStore = yield* SyncStore
 
-      const failingStorage = SyncStorage.of({
-        ...syncStorage,
-        listRowVersionsAfter: () => Effect.fail(new SyncStorageError()),
+      const failingStore = SyncStore.of({
+        ...syncStore,
+        changesAfter: () => Effect.fail(new SyncStoreError()),
       })
 
       const streamExit = yield* AppSync.stream(emptyRequest).pipe(
         Stream.runCollect,
-        Effect.provideService(SyncStorage, failingStorage),
+        Effect.provideService(SyncStore, failingStore),
         Effect.provideService(CurrentUser, currentUser),
         Effect.exit,
       )
@@ -422,18 +422,18 @@ layer(TestLayer)("Rowcast.stream", (it) => {
     Effect.gen(function* () {
       yield* reset
 
-      const syncStorage = yield* SyncStorage
+      const syncStore = yield* SyncStore
       const versionReads = yield* Ref.make(0)
       const changeReadStarted = yield* Deferred.make<void>()
       const changeReadReleased = yield* Deferred.make<void>()
       const messages = yield* Queue.unbounded<SyncMessage>()
 
-      const countingStorage = SyncStorage.of({
-        ...syncStorage,
-        listRowVersionsAfter: (input) =>
+      const countingStore = SyncStore.of({
+        ...syncStore,
+        changesAfter: (feed, page) =>
           Effect.andThen(
             Ref.update(versionReads, (readCount) => readCount + 1),
-            syncStorage.listRowVersionsAfter(input),
+            syncStore.changesAfter(feed, page),
           ),
       })
 
@@ -456,9 +456,9 @@ layer(TestLayer)("Rowcast.stream", (it) => {
       }
 
       const recordNoteChange = (noteId: string) =>
-        syncStorage.recordChanges({
-          changes: [{ view: { name: "Notes" }, audience: { key: "Organization:org_1" }, ids: [noteId] }],
-          clientWrite: Option.none(),
+        syncStore.record({
+          changes: [{ viewName: "Notes", audienceKey: "Organization:org_1", rowIds: [noteId] }],
+          write: Option.none(),
         })
 
       const takeChangedIdsUntil = (
@@ -481,7 +481,7 @@ layer(TestLayer)("Rowcast.stream", (it) => {
             viewReaders: [() => Effect.succeed({ readers: [gatedReader], refusedKeys: [] })],
           }),
           (message) => Queue.offer(messages, message),
-        ).pipe(Effect.provideService(SyncStorage, countingStorage)),
+        ).pipe(Effect.provideService(SyncStore, countingStore)),
       )
 
       yield* Queue.take(messages)

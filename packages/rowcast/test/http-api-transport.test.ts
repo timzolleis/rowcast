@@ -14,7 +14,7 @@ import {
 import { SyncClient } from "../src/client/sync-client.ts"
 import { SyncRowStore } from "../src/client/sync-row-store.ts"
 import { Rowcast } from "../src/rowcast.ts"
-import { PgSyncStorage } from "../src/server/pg-sync-storage.ts"
+import { migratedPgSyncStore } from "./fixtures/pg-sync-store.ts"
 import { SyncWake } from "../src/server/sync-wake.ts"
 import { SyncedView } from "../src/synced-view.ts"
 import { WriteConfirmationMiddleware } from "../src/write-confirmation-middleware.ts"
@@ -96,7 +96,7 @@ const ServerLayer = HttpRouter.serve(HttpApiBuilder.layer(AppApi).pipe(Layer.pro
       BatchAudienceLayer,
     ),
   ),
-  Layer.provide(PgSyncStorage.layer),
+  Layer.provide(migratedPgSyncStore()),
   Layer.provide(Layer.mergeAll(SyncWake.layerMemory, AppStore.layer)),
   Layer.provide(PgliteClient.layer()),
 )
@@ -226,7 +226,7 @@ const MeetingServerLayer = HttpRouter.serve(
       OrganizationAudienceLayer,
     ),
   ),
-  Layer.provide(PgSyncStorage.layer),
+  Layer.provide(migratedPgSyncStore()),
   Layer.provide(SyncWake.layerMemory),
   Layer.provide(PgliteClient.layer()),
 )

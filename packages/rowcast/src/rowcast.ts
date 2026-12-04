@@ -4,8 +4,8 @@ import { HttpApiEndpoint, HttpApiSchema } from "effect/http-api"
 import { Rpc } from "effect/rpc"
 import { CurrentClientWrite } from "./current-client-write.ts"
 import type { AudienceClass, AudienceKeyFields, SyncMode, TaggedEvent } from "./audience.ts"
-import { SyncStorage } from "./server/sync-storage.ts"
-import type { SyncStorageError } from "./server/sync-storage.ts"
+import { SyncStore } from "./server/sync-store.ts"
+import type { SyncStoreError } from "./server/sync-store.ts"
 import { openSyncStream } from "./server/sync-stream.ts"
 import type { ViewReaders } from "./server/sync-stream.ts"
 import type { SyncWake } from "./server/sync-wake.ts"
@@ -64,13 +64,13 @@ export interface Rowcast<Name extends string, ViewService, StreamRequirements> {
   >
   readonly publish: (
     eventOrChange: TaggedEvent | ViewChange,
-  ) => Effect.Effect<void, SyncStorageError, SyncStorage | ViewService>
+  ) => Effect.Effect<void, SyncStoreError, SyncStore | ViewService>
   readonly stream: (
     request: SyncRequest,
-  ) => Stream.Stream<SyncMessage, never, StreamRequirements | SyncStorage | SyncWake>
+  ) => Stream.Stream<SyncMessage, never, StreamRequirements | SyncStore | SyncWake>
   readonly handleEndpoint: (input: {
     readonly payload: SyncRequest
-  }) => Effect.Effect<Stream.Stream<SyncMessage>, never, StreamRequirements | SyncStorage | SyncWake>
+  }) => Effect.Effect<Stream.Stream<SyncMessage>, never, StreamRequirements | SyncStore | SyncWake>
   readonly rpc: ReturnType<typeof syncRpc<Name>>
   readonly endpoint: <const Path extends `/${string}`>(
     path: Path,
@@ -136,8 +136,8 @@ const makeWithViews = <Name extends string, ViewService, StreamRequirements>(
   },
   publish: (eventOrChange) =>
     Effect.gen(function* () {
-      const syncStorage = yield* SyncStorage
-      const clientWrite = yield* CurrentClientWrite
+      const syncStore = yield* SyncStore
+      const write = yield* CurrentClientWrite
 
       const changes =
         eventOrChange instanceof ViewChange
@@ -146,7 +146,14 @@ const makeWithViews = <Name extends string, ViewService, StreamRequirements>(
               changeRoutes.flatMap((route) => route.changesOnEvent(eventOrChange)),
             )
 
-      yield* syncStorage.recordChanges({ changes, clientWrite })
+      yield* syncStore.record({
+        changes: changes.map(({ view, audience, ids }) => ({
+          viewName: view.name,
+          audienceKey: audience.key,
+          rowIds: ids,
+        })),
+        write,
+      })
     }),
   stream: (request) =>
     openSyncStream({
@@ -155,7 +162,7 @@ const makeWithViews = <Name extends string, ViewService, StreamRequirements>(
       request,
     }),
   handleEndpoint: ({ payload }) =>
-    Effect.map(Effect.context<StreamRequirements | SyncStorage | SyncWake>(), (context) =>
+    Effect.map(Effect.context<StreamRequirements | SyncStore | SyncWake>(), (context) =>
       Stream.provideContext(
         openSyncStream({
           pageSize: options.pageSize,

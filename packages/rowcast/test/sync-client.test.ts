@@ -7,7 +7,7 @@ import { layerIndexedDb } from "../src/client/indexed-db-sync-row-store.ts"
 import { SyncClient } from "../src/client/sync-client.ts"
 import { PageEventTargets, SyncLeader } from "../src/client/sync-leader.ts"
 import { SyncRowStore } from "../src/client/sync-row-store.ts"
-import { PgSyncStorage } from "../src/server/pg-sync-storage.ts"
+import { migratedPgSyncStore } from "./fixtures/pg-sync-store.ts"
 import { SyncWake } from "../src/server/sync-wake.ts"
 import type { SyncRequest } from "../src/sync-message.ts"
 import { SyncVersion } from "../src/sync-version.ts"
@@ -102,7 +102,7 @@ const TestLayer = AppSyncClientLayer.pipe(
       BatchAudienceLayer,
     ),
   ),
-  Layer.provideMerge(PgSyncStorage.layer),
+  Layer.provideMerge(migratedPgSyncStore()),
   Layer.provideMerge(Layer.mergeAll(SyncWake.layerMemory, AppStore.layer, SyncRowStore.layerMemory)),
   Layer.provideMerge(PgliteClient.layer()),
 )

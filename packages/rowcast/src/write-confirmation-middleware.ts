@@ -3,8 +3,8 @@ import { Headers, HttpClientRequest, HttpServerRequest } from "effect/http"
 import { HttpApiMiddleware } from "effect/http-api"
 import { RpcMiddleware } from "effect/rpc"
 import { CurrentClientWrite } from "./current-client-write.ts"
-import { SyncStorage, SyncStorageError } from "./server/sync-storage.ts"
-import type { ClientWrite } from "./server/sync-storage.ts"
+import { SyncStore, SyncStoreError } from "./server/sync-store.ts"
+import type { ClientWrite } from "./server/sync-store.ts"
 
 const clientIdHeader = "x-rowcast-client-id"
 const writeIdHeader = "x-rowcast-write-id"
@@ -15,7 +15,7 @@ const clientWriteInHeaders = (headers: Headers.Headers): Option.Option<ClientWri
 export class WriteConfirmationRpc extends RpcMiddleware.Service<WriteConfirmationRpc>()(
   "rowcast/WriteConfirmationRpc",
   {
-    error: SyncStorageError,
+    error: SyncStoreError,
     requiredForClient: true,
   },
 ) {}
@@ -23,7 +23,7 @@ export class WriteConfirmationRpc extends RpcMiddleware.Service<WriteConfirmatio
 export class WriteConfirmationHttpApi extends HttpApiMiddleware.Service<WriteConfirmationHttpApi>()(
   "rowcast/WriteConfirmationHttpApi",
   {
-    error: SyncStorageError,
+    error: SyncStoreError,
     requiredForClient: true,
   },
 ) {}
@@ -31,7 +31,7 @@ export class WriteConfirmationHttpApi extends HttpApiMiddleware.Service<WriteCon
 const layerRpc = Layer.effect(
   WriteConfirmationRpc,
   Effect.gen(function* () {
-    const syncStorage = yield* SyncStorage
+    const syncStore = yield* SyncStore
 
     return WriteConfirmationRpc.of((handler, { headers }) =>
       Option.match(clientWriteInHeaders(headers), {
@@ -39,7 +39,7 @@ const layerRpc = Layer.effect(
         onSome: (clientWrite) =>
           handler.pipe(
             Effect.provideService(CurrentClientWrite, Option.some(clientWrite)),
-            Effect.tap(() => syncStorage.recordFinishedWrite(clientWrite)),
+            Effect.tap(() => syncStore.finishWrite(clientWrite)),
           ),
       }),
     )
@@ -62,7 +62,7 @@ export const layerRpcClient = RpcMiddleware.layerClient(WriteConfirmationRpc, ({
 const layerHttpApi = Layer.effect(
   WriteConfirmationHttpApi,
   Effect.gen(function* () {
-    const syncStorage = yield* SyncStorage
+    const syncStore = yield* SyncStore
 
     return WriteConfirmationHttpApi.of((handler) =>
       Effect.flatMap(Effect.service(HttpServerRequest.HttpServerRequest), (request) =>
@@ -71,7 +71,7 @@ const layerHttpApi = Layer.effect(
           onSome: (clientWrite) =>
             handler.pipe(
               Effect.provideService(CurrentClientWrite, Option.some(clientWrite)),
-              Effect.tap(() => syncStorage.recordFinishedWrite(clientWrite)),
+              Effect.tap(() => syncStore.finishWrite(clientWrite)),
             ),
         }),
       ),
