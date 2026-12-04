@@ -5,8 +5,8 @@ import { AudienceDropped, AudienceRefused, RowsFrame, WritesFinished } from "../
 import type { SyncedRow, SyncMessage, SyncRequest } from "../sync-message.ts"
 import { firstSyncVersion } from "../sync-version.ts"
 import type { SyncVersion } from "../sync-version.ts"
-import { SyncStorage } from "./sync-storage.ts"
-import type { SyncStorageError } from "./sync-storage.ts"
+import { SyncStore } from "./sync-store.ts"
+import type { Feed, FinishedWrite, SyncStoreError } from "./sync-store.ts"
 import { SyncWake, viewAudienceWakeKey } from "./sync-wake.ts"
 import type { SyncWakeKey } from "./sync-wake.ts"
 
@@ -30,10 +30,17 @@ type PendingReads = {
 
 const noPendingReads: PendingReads = { readers: new Set(), finishedWrites: false }
 
-const readerViewAudience = (reader: ViewAudienceReader) => ({ view: reader.view, audience: reader.audience })
+const readerFeed = (reader: ViewAudienceReader): Feed => ({
+  viewName: reader.view.name,
+  audienceKey: reader.audience.key,
+})
 
-const readerWakeKey = (reader: ViewAudienceReader) =>
-  viewAudienceWakeKey({ viewName: reader.view.name, audienceKey: reader.audience.key })
+const finishedWriteMessage = (writes: ReadonlyArray<FinishedWrite>) =>
+  WritesFinished.make({
+    writes: writes.map(({ writeId, changedFeeds }) => ({ writeId, changedViewAudiences: changedFeeds })),
+  })
+
+const readerWakeKey = (reader: ViewAudienceReader) => viewAudienceWakeKey(readerFeed(reader))
 
 export const openSyncStream = <Requirements>(input: {
   readonly pageSize: number
@@ -41,12 +48,12 @@ export const openSyncStream = <Requirements>(input: {
     (watchedAudienceKeys: ReadonlyArray<string>) => Effect.Effect<ViewReaders, never, Requirements>
   >
   readonly request: SyncRequest
-}): Stream.Stream<SyncMessage, never, Requirements | SyncStorage | SyncWake> =>
-  Stream.callback<SyncMessage, never, Requirements | SyncStorage | SyncWake>(
+}): Stream.Stream<SyncMessage, never, Requirements | SyncStore | SyncWake> =>
+  Stream.callback<SyncMessage, never, Requirements | SyncStore | SyncWake>(
     (messages: Queue.Queue<SyncMessage, Cause.Done>) =>
       Effect.gen(function* () {
         const { pageSize, request } = input
-        const syncStorage = yield* SyncStorage
+        const syncStore = yield* SyncStore
         const syncWake = yield* SyncWake
         const wakeKeys = yield* syncWake.subscribe
 
@@ -93,13 +100,9 @@ export const openSyncStream = <Requirements>(input: {
         const sendChangesAfter = (
           reader: ViewAudienceReader,
           cursor: SyncVersion,
-        ): Effect.Effect<void, SyncStorageError> =>
+        ): Effect.Effect<void, SyncStoreError> =>
           Effect.gen(function* () {
-            const rowVersions = yield* syncStorage.listRowVersionsAfter({
-              ...readerViewAudience(reader),
-              cursor,
-              limit: pageSize,
-            })
+            const rowVersions = yield* syncStore.changesAfter(readerFeed(reader), { cursor, limit: pageSize })
 
             const newestRowVersion = rowVersions.at(-1)
 
@@ -109,11 +112,10 @@ export const openSyncStream = <Requirements>(input: {
             const syncedRows = yield* reader.listRows(RowSelection.RowsWithIds({ ids: changedIds }))
             const listedIds = new Set(syncedRows.map(({ id }) => id))
 
-            const confirmedWriteIds = yield* syncStorage.listConfirmedWriteIds({
-              ...readerViewAudience(reader),
+            const confirmedWriteIds = yield* syncStore.confirmedWrites(readerFeed(reader), {
               clientId: request.clientId,
-              cursor,
-              frameCursor: newestRowVersion.version,
+              after: cursor,
+              through: newestRowVersion.version,
             })
 
             yield* sendRowsFrame({
@@ -134,7 +136,7 @@ export const openSyncStream = <Requirements>(input: {
           readonly reader: ViewAudienceReader
           readonly loadCursor: SyncVersion
           readonly lastId: Option.Option<string>
-        }): Effect.Effect<void, SyncStorageError> =>
+        }): Effect.Effect<void, SyncStoreError> =>
           Effect.gen(function* () {
             const { reader, loadCursor, lastId } = pageInput
             const syncedRows = yield* reader.listRows(RowSelection.RowsPage({ lastId, limit: pageSize }))
@@ -142,11 +144,10 @@ export const openSyncStream = <Requirements>(input: {
             const isLastPage = lastRow === undefined || syncedRows.length < pageSize
 
             const confirmedWriteIds = isLastPage
-              ? yield* syncStorage.listConfirmedWriteIds({
-                  ...readerViewAudience(reader),
+              ? yield* syncStore.confirmedWrites(readerFeed(reader), {
                   clientId: request.clientId,
-                  cursor: firstSyncVersion,
-                  frameCursor: loadCursor,
+                  after: firstSyncVersion,
+                  through: loadCursor,
                 })
               : []
 
@@ -166,7 +167,7 @@ export const openSyncStream = <Requirements>(input: {
 
         const sendFirstLoad = (reader: ViewAudienceReader) =>
           Effect.gen(function* () {
-            const loadCursor = yield* syncStorage.getLatestVersion(readerViewAudience(reader))
+            const { latest: loadCursor } = yield* syncStore.cursorRange(readerFeed(reader))
 
             yield* sendFirstLoadPage({ reader, loadCursor, lastId: Option.none() })
             yield* setCursor(reader, loadCursor)
@@ -187,11 +188,9 @@ export const openSyncStream = <Requirements>(input: {
               onNone: () => sendFirstLoad(reader),
               onSome: (cursor) =>
                 Effect.gen(function* () {
-                  const purgedVersion = yield* syncStorage.getPurgedVersion(readerViewAudience(reader))
-                  const latestVersion = yield* syncStorage.getLatestVersion(readerViewAudience(reader))
-                  const isKnownCursor = cursor >= purgedVersion && cursor <= latestVersion
+                  const { oldest, latest } = yield* syncStore.cursorRange(readerFeed(reader))
 
-                  yield* isKnownCursor ? sendChangesAfter(reader, cursor) : sendFirstLoad(reader)
+                  yield* cursor >= oldest && cursor <= latest ? sendChangesAfter(reader, cursor) : sendFirstLoad(reader)
                 }),
             }),
           )
@@ -200,19 +199,24 @@ export const openSyncStream = <Requirements>(input: {
           ({ viewName, audienceKey }) => !HashMap.has(readerPerWakeKey, viewAudienceWakeKey({ viewName, audienceKey })),
         )
 
-        const finishedWriteSequence = yield* Ref.make(yield* syncStorage.getFinishedWriteSequence(request.clientId))
+        const finishedWrites = yield* syncStore.finishedWrites({
+          clientId: request.clientId,
+          writeIds: request.unconfirmedWriteIds,
+        })
+
+        const finishedWritesPosition = yield* Ref.make(finishedWrites.position)
 
         const sendNewlyFinishedWrites = Effect.gen(function* () {
-          const newlyFinished = yield* syncStorage.listFinishedWritesAfter({
+          const newlyFinished = yield* syncStore.finishedWritesAfter({
             clientId: request.clientId,
-            sequence: yield* Ref.get(finishedWriteSequence),
+            position: yield* Ref.get(finishedWritesPosition),
           })
 
-          yield* Ref.set(finishedWriteSequence, newlyFinished.sequence)
+          yield* Ref.set(finishedWritesPosition, newlyFinished.position)
 
-          if (newlyFinished.finishedWrites.length === 0) return
+          if (newlyFinished.writes.length === 0) return
 
-          yield* Queue.offer(messages, WritesFinished.make({ writes: newlyFinished.finishedWrites }))
+          yield* Queue.offer(messages, finishedWriteMessage(newlyFinished.writes))
         })
 
         const pendingReads = yield* Ref.make(noPendingReads)
@@ -269,17 +273,12 @@ export const openSyncStream = <Requirements>(input: {
           if (pending.finishedWrites) yield* sendNewlyFinishedWrites
         })
 
-        const finishedWrites = yield* syncStorage.listFinishedWrites({
-          clientId: request.clientId,
-          writeIds: request.unconfirmedWriteIds,
-        })
-
         yield* Queue.offerAll(messages, [
           ...refusedKeys.map((audienceKey): SyncMessage => AudienceRefused.make({ audienceKey })),
           ...droppedCursors.map(({ viewName, audienceKey }): SyncMessage =>
             AudienceDropped.make({ viewName, audienceKey }),
           ),
-          ...(finishedWrites.length === 0 ? [] : [WritesFinished.make({ writes: finishedWrites })]),
+          ...(finishedWrites.writes.length === 0 ? [] : [finishedWriteMessage(finishedWrites.writes)]),
         ])
 
         yield* Effect.forkScoped(collectWakes)
@@ -287,7 +286,7 @@ export const openSyncStream = <Requirements>(input: {
 
         return yield* Effect.forever(sendPendingReads)
       }).pipe(
-        Effect.catchTag("SyncStorageError", (error) =>
+        Effect.catchTag("SyncStoreError", (error) =>
           Effect.andThen(
             Effect.logWarning("rowcast: a sync stream ended on a storage error; the client reconnects", error),
             Queue.end(messages),

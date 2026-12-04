@@ -3,31 +3,27 @@ import { expect, it } from "@effect/vitest"
 import { Effect, Layer, Ref } from "effect"
 import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
-import { PgSyncStorage } from "../src/server/pg-sync-storage.ts"
+import { migratedPgSyncStore } from "./fixtures/pg-sync-store.ts"
 import { SyncMaintenance } from "../src/server/sync-maintenance.ts"
-import { SyncStorage, SyncStorageError } from "../src/server/sync-storage.ts"
+import { SyncStore, SyncStoreError } from "../src/server/sync-store.ts"
 import { SyncWake } from "../src/server/sync-wake.ts"
 import { SyncVersion } from "../src/sync-version.ts"
 
-const StorageLayer = PgSyncStorage.layer.pipe(
+const StoreLayer = migratedPgSyncStore().pipe(
   Layer.provideMerge(Layer.mergeAll(PgliteClient.layer(), SyncWake.layerMemory)),
 )
 
-const notesInOrganizationOne = { view: { name: "Notes" }, audience: { key: "Organization:org_1" } }
+const notesInOrganizationOne = { viewName: "Notes", audienceKey: "Organization:org_1" }
 
-it.effect("maintenance numbers a change whose numbering never ran, and deletes versions past the retention", () =>
+it.effect("maintenance settles a change that never got its version, and prunes versions past the retention", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
-    const syncStorage = yield* SyncStorage
+    const syncStore = yield* SyncStore
 
     yield* sql`insert into sync_pending_changes (view_name, audience_key, row_id)
       values ('Notes', 'Organization:org_1', 'note_1')`.pipe(Effect.orDie)
 
-    const listVersions = syncStorage.listRowVersionsAfter({
-      ...notesInOrganizationOne,
-      cursor: SyncVersion.make(0),
-      limit: 10,
-    })
+    const listVersions = syncStore.changesAfter(notesInOrganizationOne, { cursor: SyncVersion.make(0), limit: 10 })
 
     const versionsBeforeMaintenance = yield* listVersions
 
@@ -39,37 +35,37 @@ it.effect("maintenance numbers a change whose numbering never ran, and deletes v
       yield* TestClock.adjust("3 days")
 
       expect(yield* listVersions).toEqual([])
-      expect(yield* syncStorage.getPurgedVersion(notesInOrganizationOne)).toBe(1)
+      expect((yield* syncStore.cursorRange(notesInOrganizationOne)).oldest).toBe(1)
     }).pipe(
       Effect.provide(
         SyncMaintenance.layer({
-          numberLeftoversEvery: "1 day",
+          settleEvery: "1 day",
           keepRecordsFor: "2 days",
-          deleteOldRecordsEvery: "3 days",
+          pruneEvery: "3 days",
         }),
       ),
     )
 
     expect(versionsBeforeMaintenance).toEqual([])
-  }).pipe(Effect.provide(StorageLayer)),
+  }).pipe(Effect.provide(StoreLayer)),
 )
 
-it.effect("maintenance keeps numbering after a storage error", () =>
+it.effect("maintenance keeps settling after a store error", () =>
   Effect.gen(function* () {
     const numberingRuns = yield* Ref.make(0)
 
-    const flakyStorage = Layer.mock(SyncStorage)({
-      numberLeftoverChanges: Effect.flatMap(
+    const flakyStore = Layer.mock(SyncStore)({
+      settle: Effect.flatMap(
         Ref.updateAndGet(numberingRuns, (runCount) => runCount + 1),
-        (runCount) => (runCount === 1 ? Effect.fail(new SyncStorageError()) : Effect.void),
+        (runCount) => (runCount === 1 ? Effect.fail(new SyncStoreError()) : Effect.void),
       ),
-      deleteRecordsOlderThan: () => Effect.void,
+      prune: () => Effect.void,
     })
 
     yield* Effect.gen(function* () {
       yield* TestClock.adjust("3 days")
 
       expect(yield* Ref.get(numberingRuns)).toBe(4)
-    }).pipe(Effect.provide(SyncMaintenance.layer({ numberLeftoversEvery: "1 day" }).pipe(Layer.provide(flakyStorage))))
+    }).pipe(Effect.provide(SyncMaintenance.layer({ settleEvery: "1 day" }).pipe(Layer.provide(flakyStore))))
   }),
 )

@@ -4,14 +4,14 @@ import { Array, Data, Effect, Fiber, Layer, Option, Redacted, Ref } from "effect
 import { SqlClient } from "effect/sql"
 import { Client } from "pg"
 import { describe } from "vitest"
-import { PgSyncStorage } from "../src/server/pg-sync-storage.ts"
-import { SyncStorage } from "../src/server/sync-storage.ts"
-import type { SyncStorageError } from "../src/server/sync-storage.ts"
+import { migratedPgSyncStore } from "./fixtures/pg-sync-store.ts"
+import { SyncStore } from "../src/server/sync-store.ts"
+import type { SyncStoreError } from "../src/server/sync-store.ts"
 import { SyncWake } from "../src/server/sync-wake.ts"
 import { SyncVersion } from "../src/sync-version.ts"
 
 const postgresUrl = process.env.SYNC_TEST_POSTGRES_URL
-const notesForOrganizationOne = { view: { name: "Notes" }, audience: { key: "org_1" } }
+const notesForOrganizationOne = { viewName: "Notes", audienceKey: "org_1" }
 const noteCount = 200
 const writeCount = 400
 const writerConcurrency = 8
@@ -42,7 +42,7 @@ const TestPostgres = Layer.unwrap(
   }),
 )
 
-const TestLayer = PgSyncStorage.layer.pipe(Layer.provideMerge(Layer.mergeAll(TestPostgres, SyncWake.layerMemory)))
+const TestLayer = migratedPgSyncStore().pipe(Layer.provideMerge(Layer.mergeAll(TestPostgres, SyncWake.layerMemory)))
 
 const noteIdAt = (noteIndex: number) => `note_${String(noteIndex).padStart(3, "0")}`
 
@@ -59,7 +59,7 @@ const createNotes = Effect.gen(function* () {
 const writeNote = (writeIndex: number) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
-    const syncStorage = yield* SyncStorage
+    const syncStore = yield* SyncStore
     const noteId = noteIdAt((writeIndex * 7) % noteCount)
 
     yield* sql
@@ -67,9 +67,9 @@ const writeNote = (writeIndex: number) =>
         Effect.gen(function* () {
           yield* sql`update notes set revision = revision + 1 where id = ${noteId}`
 
-          yield* syncStorage.recordChanges({
-            changes: [{ ...notesForOrganizationOne, ids: [noteId] }],
-            clientWrite: Option.none(),
+          yield* syncStore.record({
+            changes: [{ ...notesForOrganizationOne, rowIds: [noteId] }],
+            write: Option.none(),
           })
 
           yield* sql`select pg_sleep(${((writeIndex * 13) % 25) / 1000})`
@@ -86,15 +86,15 @@ const writeNote = (writeIndex: number) =>
 const followNoteVersions = (writersFinished: Ref.Ref<boolean>) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
-    const syncStorage = yield* SyncStorage
+    const syncStore = yield* SyncStore
     const revisionPerNoteId = new Map<string, number>()
 
     const readAfterCursor = (
       cursor: SyncVersion,
-    ): Effect.Effect<Map<string, number>, SyncStorageError, SqlClient.SqlClient | SyncStorage> =>
+    ): Effect.Effect<Map<string, number>, SyncStoreError, SqlClient.SqlClient | SyncStore> =>
       Effect.gen(function* () {
         const finishedBeforeRead = yield* Ref.get(writersFinished)
-        const rowVersions = yield* syncStorage.listRowVersionsAfter({ ...notesForOrganizationOne, cursor, limit: 25 })
+        const rowVersions = yield* syncStore.changesAfter(notesForOrganizationOne, { cursor, limit: 25 })
         const newestRowVersion = rowVersions.at(-1)
 
         if (newestRowVersion === undefined) {
@@ -118,7 +118,7 @@ const followNoteVersions = (writersFinished: Ref.Ref<boolean>) =>
     return yield* readAfterCursor(SyncVersion.make(0))
   })
 
-describe.skipIf(postgresUrl === undefined)("PgSyncStorage with concurrent writers", () => {
+describe.skipIf(postgresUrl === undefined)("PgSyncStore with concurrent writers", () => {
   layer(TestLayer, { timeout: "60 seconds", excludeTestServices: true })((it) => {
     it.effect(
       "a reader ends with every committed write when writers commit out of order",

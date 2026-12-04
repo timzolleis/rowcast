@@ -195,29 +195,40 @@ An `HttpApi` middleware applies to the endpoints added before it, so add it afte
 
 The SSE endpoint writes a keep-alive comment every 15 seconds, so proxies keep an idle stream open. `AppSync.endpoint("/sync", { keepAlive: "30 seconds" })` changes it.
 
-`WriteConfirmationMiddleware` fails a write with `SyncStorageError` when it cannot record that the write finished. The write itself is already committed then, so do not send it again unless it is safe to repeat; it is in each RPC's and endpoint's errors.
+`WriteConfirmationMiddleware` fails a write with `SyncStoreError` when it cannot record that the write finished. The write itself is already committed then, so do not send it again unless it is safe to repeat; it is in each RPC's and endpoint's errors.
 
 ### 8. Tell sync about your writes
 
-Give it storage, once:
+Give it a store, once:
 
 ```ts
-const SyncStorageLayer = PgSyncStorage.layer.pipe(Layer.provide(SyncWake.layerMemory))
+const SyncStoreLayer = PgSyncStore.layer().pipe(Layer.provide(SyncWake.layerMemory))
 ```
 
 It uses your `SqlClient`, so it joins your transactions. `SyncWake` tells open streams that something changed; the memory layer is for one server process.
 
-- `PgSyncStorage.layer` runs its migrations, then serves. Its tables are `sync_*`, its migration history `sync_migrations`. `layerPrefixed({ prefix: "rowcast" })` names them `rowcast_*` instead.
-- To migrate in a deploy step with an owner role: `PgSyncStorage.layerMigrations(options)` there, `PgSyncStorage.layerStorage(options)` in the server.
+The store does not create its tables: they are yours, in your migrations. Add them as one step:
+
+```ts
+const migrations = Migrator.fromRecord({
+  // …your migrations
+  "0007_rowcast": PgSyncStore.migration(),
+})
+```
+
+With another migration tool, write `PgSyncStore.schemaSql()` into a migration file. Every statement is `if not exists`.
+
+- Its tables are `sync_*`. `{ tablePrefix: "rowcast" }`, given to `layer`, `migration` and `schemaSql` alike, names them `rowcast_*` instead.
 - It ignores your `SqlClient`'s name transforms.
-- A database error fails with `SyncStorageError`. In `publish` it fails your transaction, so you can retry it. Its `cause` holds the database error on the server; it is not sent to clients.
+- A database error fails with `SyncStoreError`. In `publish` it fails your transaction, so you can retry it. Its `cause` holds the database error on the server; it is not sent to clients.
+- To keep sync's records somewhere else, provide your own `SyncStore` layer. The rules a store must keep are documented on `SyncStore`.
 
 With several server processes, wake them all through Postgres `LISTEN`/`NOTIFY` instead:
 
 ```ts
 import { PgSyncWake } from "@rowcast/core/sql-pg"
 
-const SyncStorageLayer = PgSyncStorage.layer.pipe(Layer.provide(PgSyncWake.layer), Layer.provide(PgClientLayer))
+const SyncStoreLayer = PgSyncStore.layer().pipe(Layer.provide(PgSyncWake.layer), Layer.provide(PgClientLayer))
 ```
 
 - Each process holds one `LISTEN` connection. The layer is ready once it listens, or after 5 seconds without Postgres; it keeps trying, and wakes every open stream when it connects.
@@ -227,11 +238,11 @@ const SyncStorageLayer = PgSyncStorage.layer.pipe(Layer.provide(PgSyncWake.layer
 Run its upkeep in one process:
 
 ```ts
-const SyncMaintenanceLayer = SyncMaintenance.layer({ keepRecordsFor: "30 days" }).pipe(Layer.provide(SyncStorageLayer))
+const SyncMaintenanceLayer = SyncMaintenance.layer({ keepRecordsFor: "30 days" }).pipe(Layer.provide(SyncStoreLayer))
 ```
 
-- It numbers changes whose numbering never ran, because the server stopped right after a commit. Without it such a change waits for the next write to the same view and audience.
-- It deletes change records older than `keepRecordsFor`. A client that was away longer loads its rows from the start.
+- It settles changes that never got their version, because the server stopped right after a commit. Without it such a change waits for the next write to the same view and audience.
+- It prunes change records older than `keepRecordsFor`. A client that was away longer loads its rows from the start.
 - A failed run is logged as a warning; the next one runs on schedule.
 
 Then hand it your events where you already append them, once:
@@ -444,8 +455,8 @@ Built and tested (`packages/rowcast/src`):
 - `Audience.Service`, with `make` and `toLayer` (steps 2 and 5). A key with a number and a `DateTimeUtc` field round-trips through its key text; a key field named `key` or `audienceName` fails to compile and throws at definition.
 - `SyncedView.make`, with `toLayer`, `changedOn` and `changed` (steps 3 and 6).
 - `Rowcast.make(...).add(...)` and `publish` (steps 4 and 8).
-- `AppSync.stream(request)` (step 7): first load in pages, changes after a cursor, removed rows, write confirmations in the frame, watched audiences, refused and dropped audiences. A client that stops reading stops the reads once the buffer is full; a burst of changes during a read causes one more read and loses none; a storage error ends the stream.
-- `SyncStorage`, the storage port, and `PgSyncStorage`, its Postgres adapter: versions assigned after commit, write confirmations, leftovers, retention, versions and finished writes from 10 up in number order. Migrations: the first creates the `sync_*` tables; a prefix and a client with name transforms keep their own tables and columns. A storage error fails `publish` and a write's confirmation with `SyncStorageError`.
+- `AppSync.stream(request)` (step 7): first load in pages, changes after a cursor, removed rows, write confirmations in the frame, watched audiences, refused and dropped audiences. A client that stops reading stops the reads once the buffer is full; a burst of changes during a read causes one more read and loses none; a store error ends the stream.
+- `SyncStore`, the store contract, and `PgSyncStore`, its Postgres store: versions given after commit, write confirmations, settling, pruning, versions and finished writes from 10 up in number order. Its migration creates the `sync_*` tables and nothing else, and `schemaSql` the same ones; a prefix and a client with name transforms keep their own tables and columns. A store error fails `publish` and a write's confirmation with `SyncStoreError`.
 - `SyncMaintenance`: numbers leftover changes and deletes old records on a schedule, and keeps running after a failed run. A cursor older than the deleted versions, or newer than the server's newest version, gets a first load.
 - `SyncWake`, which wakes open streams, with an in-memory layer for one server process.
 - `PgSyncWake.layer` (`@rowcast/core/sql-pg`): `SyncWake` across server processes through Postgres `LISTEN`/`NOTIFY`. Tested against a real Postgres with two `PgClient`s as two servers: a wake reaches the other server, the notifying server's own subscriber gets it once, a key list above the 8000-byte payload limit arrives complete over several notifications, and after its `LISTEN` connection is terminated a server reconnects and wakes every stream. Like the concurrency test, skipped unless `SYNC_TEST_POSTGRES_URL` is set.

@@ -25,13 +25,23 @@ export { Rowcast } from "./rowcast.ts"
 
 export type { SyncEndpointOptions } from "./rowcast.ts"
 
-export { PgSyncStorage } from "./server/pg-sync-storage.ts"
+export { PgSyncStore, TablePrefixRefused } from "./server/pg-sync-store.ts"
 
-export type { PgSyncStorageOptions } from "./server/pg-sync-storage.ts"
+export type { PgSyncStoreOptions } from "./server/pg-sync-store.ts"
 
 export { SyncMaintenance } from "./server/sync-maintenance.ts"
 
-export { SyncStorage, SyncStorageError } from "./server/sync-storage.ts"
+export { SyncStore, SyncStoreError } from "./server/sync-store.ts"
+
+export type {
+  ClientWrite,
+  CursorRange,
+  Feed,
+  FeedChange,
+  FinishedWrite,
+  FinishedWrites,
+  RowVersion,
+} from "./server/sync-store.ts"
 
 export { SyncWake } from "./server/sync-wake.ts"
 

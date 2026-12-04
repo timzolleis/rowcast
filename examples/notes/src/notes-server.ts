@@ -5,7 +5,7 @@ import { HttpRouter } from "effect/http"
 import { RpcSerialization, RpcServer } from "effect/rpc"
 import { SqlClient } from "effect/sql"
 import { createServer } from "node:http"
-import { PgSyncStorage, RowSelection, SyncWake, WriteConfirmationMiddleware } from "@rowcast/core"
+import { PgSyncStore, RowSelection, SyncWake, WriteConfirmationMiddleware } from "@rowcast/core"
 import {
   AppRpcs,
   AppSync,
@@ -100,6 +100,7 @@ const createNotesTable = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
 
   yield* sql`create table if not exists notes (id text primary key, organization_id text not null, title text not null)`
+  yield* PgSyncStore.migration()
 }).pipe(Effect.orDie)
 
 const DatabaseLayer = Layer.effectDiscard(createNotesTable).pipe(Layer.provideMerge(PgliteClient.layer()))
@@ -119,7 +120,7 @@ export const notesServerLayer = (port: number) =>
         RpcSerialization.layerNdjson,
       ),
     ),
-    Layer.provide(PgSyncStorage.layer),
+    Layer.provide(PgSyncStore.layer()),
     Layer.provide(SyncWake.layerMemory),
     Layer.provide(DatabaseLayer),
     Layer.provide(NodeHttpServer.layer(createServer, { port })),

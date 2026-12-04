@@ -3,19 +3,20 @@ import { expect, it, layer } from "@effect/vitest"
 import { Array, Data, Duration, Effect, Layer, Option, String } from "effect"
 import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
-import { PgSyncStorage } from "../src/server/pg-sync-storage.ts"
-import { SyncStorage } from "../src/server/sync-storage.ts"
+import { PgSyncStore } from "../src/server/pg-sync-store.ts"
+import { SyncStore } from "../src/server/sync-store.ts"
 import { SyncWake } from "../src/server/sync-wake.ts"
-import type { ClientWrite } from "../src/server/sync-storage.ts"
+import type { ClientWrite, Feed } from "../src/server/sync-store.ts"
+import { migratedPgSyncStore } from "./fixtures/pg-sync-store.ts"
 import { firstSyncVersion, SyncVersion } from "../src/sync-version.ts"
 
 class WriteRolledBack extends Data.TaggedError("WriteRolledBack")<{}> {}
 
-const notesForOrganizationOne = { view: { name: "Notes" }, audience: { key: "org_1" } }
-const membersForOrganizationOne = { view: { name: "Members" }, audience: { key: "org_1" } }
+const notesForOrganizationOne: Feed = { viewName: "Notes", audienceKey: "org_1" }
+const membersForOrganizationOne: Feed = { viewName: "Members", audienceKey: "org_1" }
 const clientId = "client_1"
 
-const TestLayer = PgSyncStorage.layer.pipe(
+const TestLayer = migratedPgSyncStore().pipe(
   Layer.provideMerge(Layer.mergeAll(PgliteClient.layer(), SyncWake.layerMemory)),
 )
 
@@ -28,45 +29,46 @@ const reset = Effect.gen(function* () {
 
 const recordNoteChanges = (input: { readonly ids: ReadonlyArray<string>; readonly writeId: Option.Option<string> }) =>
   Effect.gen(function* () {
-    const syncStorage = yield* SyncStorage
+    const syncStore = yield* SyncStore
 
-    yield* syncStorage.recordChanges({
-      changes: [{ ...notesForOrganizationOne, ids: input.ids }],
-      clientWrite: Option.map(input.writeId, (writeId): ClientWrite => ({ clientId, writeId })),
+    yield* syncStore.record({
+      changes: [{ ...notesForOrganizationOne, rowIds: input.ids }],
+      write: Option.map(input.writeId, (writeId): ClientWrite => ({ clientId, writeId })),
     })
   })
 
 const listNoteVersions = (input: { readonly cursor: number; readonly limit: number }) =>
   Effect.gen(function* () {
-    const syncStorage = yield* SyncStorage
+    const syncStore = yield* SyncStore
 
-    return yield* syncStorage.listRowVersionsAfter({
-      ...notesForOrganizationOne,
+    return yield* syncStore.changesAfter(notesForOrganizationOne, {
       cursor: SyncVersion.make(input.cursor),
       limit: input.limit,
     })
   })
 
-const listConfirmedNoteWriteIds = (input: { readonly cursor: number; readonly frameCursor: number }) =>
+const listConfirmedNoteWriteIds = (input: { readonly after: number; readonly through: number }) =>
   Effect.gen(function* () {
-    const syncStorage = yield* SyncStorage
+    const syncStore = yield* SyncStore
 
-    return yield* syncStorage.listConfirmedWriteIds({
-      ...notesForOrganizationOne,
+    return yield* syncStore.confirmedWrites(notesForOrganizationOne, {
       clientId,
-      cursor: SyncVersion.make(input.cursor),
-      frameCursor: SyncVersion.make(input.frameCursor),
+      after: SyncVersion.make(input.after),
+      through: SyncVersion.make(input.through),
     })
   })
 
-layer(TestLayer)("PgSyncStorage", (it) => {
+layer(TestLayer)("PgSyncStore", (it) => {
   it.effect("a view and audience without changes is at the first version", () =>
     Effect.gen(function* () {
       yield* reset
 
-      const syncStorage = yield* SyncStorage
+      const syncStore = yield* SyncStore
 
-      expect(yield* syncStorage.getLatestVersion(notesForOrganizationOne)).toBe(firstSyncVersion)
+      expect(yield* syncStore.cursorRange(notesForOrganizationOne)).toEqual({
+        oldest: firstSyncVersion,
+        latest: firstSyncVersion,
+      })
       expect(yield* listNoteVersions({ cursor: 0, limit: 10 })).toEqual([])
     }),
   )
@@ -77,7 +79,7 @@ layer(TestLayer)("PgSyncStorage", (it) => {
       yield* recordNoteChanges({ ids: ["note_1", "note_2"], writeId: Option.none() })
       yield* recordNoteChanges({ ids: ["note_3"], writeId: Option.none() })
 
-      const syncStorage = yield* SyncStorage
+      const syncStore = yield* SyncStore
 
       expect(yield* listNoteVersions({ cursor: 0, limit: 10 })).toEqual([
         { rowId: "note_1", version: 1 },
@@ -85,7 +87,7 @@ layer(TestLayer)("PgSyncStorage", (it) => {
         { rowId: "note_3", version: 3 },
       ])
       expect(yield* listNoteVersions({ cursor: 2, limit: 10 })).toEqual([{ rowId: "note_3", version: 3 }])
-      expect(yield* syncStorage.getLatestVersion(notesForOrganizationOne)).toBe(3)
+      expect((yield* syncStore.cursorRange(notesForOrganizationOne)).latest).toBe(3)
     }),
   )
 
@@ -105,18 +107,18 @@ layer(TestLayer)("PgSyncStorage", (it) => {
     Effect.gen(function* () {
       yield* reset
 
-      const syncStorage = yield* SyncStorage
+      const syncStore = yield* SyncStore
 
-      yield* syncStorage.recordChanges({
+      yield* syncStore.record({
         changes: [
-          { ...notesForOrganizationOne, ids: ["note_1"] },
-          { ...membersForOrganizationOne, ids: ["member_1", "member_2"] },
+          { ...notesForOrganizationOne, rowIds: ["note_1"] },
+          { ...membersForOrganizationOne, rowIds: ["member_1", "member_2"] },
         ],
-        clientWrite: Option.none(),
+        write: Option.none(),
       })
 
-      expect(yield* syncStorage.getLatestVersion(notesForOrganizationOne)).toBe(1)
-      expect(yield* syncStorage.getLatestVersion(membersForOrganizationOne)).toBe(2)
+      expect((yield* syncStore.cursorRange(notesForOrganizationOne)).latest).toBe(1)
+      expect((yield* syncStore.cursorRange(membersForOrganizationOne)).latest).toBe(2)
     }),
   )
 
@@ -144,7 +146,7 @@ layer(TestLayer)("PgSyncStorage", (it) => {
       yield* reset
 
       const sql = yield* SqlClient.SqlClient
-      const syncStorage = yield* SyncStorage
+      const syncStore = yield* SyncStore
 
       yield* sql
         .withTransaction(
@@ -156,36 +158,36 @@ layer(TestLayer)("PgSyncStorage", (it) => {
         )
         .pipe(Effect.catchTag("WriteRolledBack", () => Effect.void))
 
-      yield* syncStorage.numberLeftoverChanges
+      yield* syncStore.settle
 
       expect(yield* listNoteVersions({ cursor: 0, limit: 10 })).toEqual([])
     }),
   )
 
-  it.effect("a committed change whose numbering never ran is numbered as a leftover", () =>
+  it.effect("a committed change that never got its version gets it when the store settles", () =>
     Effect.gen(function* () {
       yield* reset
 
       const sql = yield* SqlClient.SqlClient
-      const syncStorage = yield* SyncStorage
+      const syncStore = yield* SyncStore
 
       yield* sql`insert into sync_pending_changes (view_name, audience_key, row_id)
         values ('Notes', 'org_1', 'note_1')`.pipe(Effect.orDie)
 
       expect(yield* listNoteVersions({ cursor: 0, limit: 10 })).toEqual([])
 
-      yield* syncStorage.numberLeftoverChanges
+      yield* syncStore.settle
 
       expect(yield* listNoteVersions({ cursor: 0, limit: 10 })).toEqual([{ rowId: "note_1", version: 1 }])
     }),
   )
 
-  it.effect("a change whose numbering fails after commit is recorded, and numbered as a leftover later", () =>
+  it.effect("a change whose versioning fails after commit is recorded, and versioned when the store settles", () =>
     Effect.gen(function* () {
       yield* reset
 
       const sql = yield* SqlClient.SqlClient
-      const syncStorage = yield* SyncStorage
+      const syncStore = yield* SyncStore
 
       yield* sql`alter table sync_version_counters rename to sync_version_counters_away`.pipe(Effect.orDie)
       yield* recordNoteChanges({ ids: ["note_1"], writeId: Option.none() })
@@ -193,7 +195,7 @@ layer(TestLayer)("PgSyncStorage", (it) => {
 
       const versionsBeforeUpkeep = yield* listNoteVersions({ cursor: 0, limit: 10 })
 
-      yield* syncStorage.numberLeftoverChanges
+      yield* syncStore.settle
 
       expect(versionsBeforeUpkeep).toEqual([])
       expect(yield* listNoteVersions({ cursor: 0, limit: 10 })).toEqual([{ rowId: "note_1", version: 1 }])
@@ -205,8 +207,8 @@ layer(TestLayer)("PgSyncStorage", (it) => {
       yield* reset
       yield* recordNoteChanges({ ids: ["note_1", "note_2"], writeId: Option.some("write_1") })
 
-      expect(yield* listConfirmedNoteWriteIds({ cursor: 0, frameCursor: 1 })).toEqual([])
-      expect(yield* listConfirmedNoteWriteIds({ cursor: 1, frameCursor: 2 })).toEqual(["write_1"])
+      expect(yield* listConfirmedNoteWriteIds({ after: 0, through: 1 })).toEqual([])
+      expect(yield* listConfirmedNoteWriteIds({ after: 1, through: 2 })).toEqual(["write_1"])
     }),
   )
 
@@ -218,9 +220,9 @@ layer(TestLayer)("PgSyncStorage", (it) => {
       yield* recordNoteChanges({ ids: ["note_1"], writeId: Option.none() })
 
       expect(yield* listNoteVersions({ cursor: 0, limit: 1 })).toEqual([{ rowId: "note_2", version: 2 }])
-      expect(yield* listConfirmedNoteWriteIds({ cursor: 0, frameCursor: 2 })).toEqual([])
+      expect(yield* listConfirmedNoteWriteIds({ after: 0, through: 2 })).toEqual([])
       expect(yield* listNoteVersions({ cursor: 2, limit: 1 })).toEqual([{ rowId: "note_1", version: 3 }])
-      expect(yield* listConfirmedNoteWriteIds({ cursor: 2, frameCursor: 3 })).toEqual(["write_1"])
+      expect(yield* listConfirmedNoteWriteIds({ after: 2, through: 3 })).toEqual(["write_1"])
     }),
   )
 
@@ -228,32 +230,35 @@ layer(TestLayer)("PgSyncStorage", (it) => {
     Effect.gen(function* () {
       yield* reset
 
-      const syncStorage = yield* SyncStorage
+      const syncStore = yield* SyncStore
 
-      yield* syncStorage.recordChanges({
-        changes: [{ ...notesForOrganizationOne, ids: ["note_1"] }],
-        clientWrite: Option.some({ clientId: "client_2", writeId: "write_9" }),
+      yield* syncStore.record({
+        changes: [{ ...notesForOrganizationOne, rowIds: ["note_1"] }],
+        write: Option.some({ clientId: "client_2", writeId: "write_9" }),
       })
 
-      expect(yield* listConfirmedNoteWriteIds({ cursor: 0, frameCursor: 1 })).toEqual([])
+      expect(yield* listConfirmedNoteWriteIds({ after: 0, through: 1 })).toEqual([])
     }),
   )
 
-  it.effect("a finished write lists the views and audiences it changed", () =>
+  it.effect("a finished write lists the feeds it changed", () =>
     Effect.gen(function* () {
       yield* reset
 
-      const syncStorage = yield* SyncStorage
+      const syncStore = yield* SyncStore
 
       yield* recordNoteChanges({ ids: ["note_1"], writeId: Option.some("write_1") })
-      yield* syncStorage.recordFinishedWrite({ clientId, writeId: "write_1" })
-      yield* syncStorage.recordFinishedWrite({ clientId, writeId: "write_2" })
+      yield* syncStore.finishWrite({ clientId, writeId: "write_1" })
+      yield* syncStore.finishWrite({ clientId, writeId: "write_2" })
       yield* recordNoteChanges({ ids: ["note_2"], writeId: Option.some("write_3") })
 
-      expect(yield* syncStorage.listFinishedWrites({ clientId, writeIds: ["write_1", "write_2", "write_3"] })).toEqual([
-        { writeId: "write_1", changedViewAudiences: [{ viewName: "Notes", audienceKey: "org_1" }] },
-        { writeId: "write_2", changedViewAudiences: [] },
+      const finishedWrites = yield* syncStore.finishedWrites({ clientId, writeIds: ["write_1", "write_2", "write_3"] })
+
+      expect(finishedWrites.writes).toEqual([
+        { writeId: "write_1", changedFeeds: [{ viewName: "Notes", audienceKey: "org_1" }] },
+        { writeId: "write_2", changedFeeds: [] },
       ])
+      expect(finishedWrites.position).toBe(2)
     }),
   )
 
@@ -261,12 +266,12 @@ layer(TestLayer)("PgSyncStorage", (it) => {
     Effect.gen(function* () {
       yield* reset
 
-      const syncStorage = yield* SyncStorage
+      const syncStore = yield* SyncStore
 
       yield* recordNoteChanges({ ids: ["note_1"], writeId: Option.none() })
       yield* TestClock.adjust("31 days")
       yield* recordNoteChanges({ ids: ["note_2"], writeId: Option.none() })
-      yield* syncStorage.deleteRecordsOlderThan(Duration.days(30))
+      yield* syncStore.prune(Duration.days(30))
 
       expect(yield* listNoteVersions({ cursor: 0, limit: 10 })).toEqual([{ rowId: "note_2", version: 2 }])
     }),
@@ -292,25 +297,26 @@ layer(TestLayer)("PgSyncStorage", (it) => {
     }),
   )
 
-  it.effect("finished writes from 10 up end at the newest sequence", () =>
+  it.effect("finished writes from 10 up end at the newest position", () =>
     Effect.gen(function* () {
       yield* reset
 
-      const syncStorage = yield* SyncStorage
+      const syncStore = yield* SyncStore
       const writeIds = Array.makeBy(12, (writeIndex) => `write_${writeIndex + 1}`)
 
-      yield* Effect.forEach(writeIds, (writeId) => syncStorage.recordFinishedWrite({ clientId, writeId }), {
+      yield* Effect.forEach(writeIds, (writeId) => syncStore.finishWrite({ clientId, writeId }), {
         discard: true,
       })
 
-      const newlyFinished = yield* syncStorage.listFinishedWritesAfter({ clientId, sequence: 0 })
+      const newlyFinished = yield* syncStore.finishedWritesAfter({ clientId, position: 0 })
+      const { position } = yield* syncStore.finishedWrites({ clientId, writeIds: [] })
 
-      expect(newlyFinished.finishedWrites.map(({ writeId }) => writeId)).toEqual(writeIds)
-      expect(newlyFinished.sequence).toBe(yield* syncStorage.getFinishedWriteSequence(clientId))
+      expect(newlyFinished.writes.map(({ writeId }) => writeId)).toEqual(writeIds)
+      expect(newlyFinished.position).toBe(position)
     }),
   )
 
-  it.effect("the first migration creates the sync tables, and records itself", () =>
+  it.effect("the migration creates the sync tables, and nothing else", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient
 
@@ -321,7 +327,6 @@ layer(TestLayer)("PgSyncStorage", (it) => {
 
       expect(tables.map(({ tableName }) => tableName)).toEqual([
         "sync_finished_writes",
-        "sync_migrations",
         "sync_pending_changes",
         "sync_row_versions",
         "sync_version_counters",
@@ -332,18 +337,18 @@ layer(TestLayer)("PgSyncStorage", (it) => {
 })
 
 it("a table prefix that Postgres would cut or read as a schema is refused", () => {
-  expect(() => PgSyncStorage.layerPrefixed({ prefix: "app.sync" })).toThrow()
-  expect(() => PgSyncStorage.layerPrefixed({ prefix: "a_prefix_far_too_long_for_postgres_names" })).toThrow()
+  expect(() => PgSyncStore.layer({ tablePrefix: "app.sync" })).toThrow()
+  expect(() => PgSyncStore.schemaSql({ tablePrefix: "a_prefix_far_too_long_for_postgres_names" })).toThrow()
 })
 
 it.effect("with a prefix and a client that transforms names, storage keeps its own tables and columns", () =>
   Effect.gen(function* () {
     const sql = (yield* SqlClient.SqlClient).withoutTransforms()
-    const syncStorage = yield* SyncStorage
+    const syncStore = yield* SyncStore
 
-    yield* syncStorage.recordChanges({
-      changes: [{ ...notesForOrganizationOne, ids: ["note_1"] }],
-      clientWrite: Option.none(),
+    yield* syncStore.record({
+      changes: [{ ...notesForOrganizationOne, rowIds: ["note_1"] }],
+      write: Option.none(),
     })
 
     const tables = yield* sql<{ readonly table_name: string }>`
@@ -352,14 +357,13 @@ it.effect("with a prefix and a client that transforms names, storage keeps its o
       order by table_name`.pipe(Effect.orDie)
 
     expect(tables.map((table) => table.table_name)).toContain("rowcast_row_versions")
-    expect(tables.map((table) => table.table_name)).toContain("rowcast_migrations")
 
-    expect(
-      yield* syncStorage.listRowVersionsAfter({ ...notesForOrganizationOne, cursor: firstSyncVersion, limit: 10 }),
-    ).toEqual([{ rowId: "note_1", version: 1 }])
+    expect(yield* syncStore.changesAfter(notesForOrganizationOne, { cursor: firstSyncVersion, limit: 10 })).toEqual([
+      { rowId: "note_1", version: 1 },
+    ])
   }).pipe(
     Effect.provide(
-      PgSyncStorage.layerPrefixed({ prefix: "rowcast" }).pipe(
+      migratedPgSyncStore({ tablePrefix: "rowcast" }).pipe(
         Layer.provideMerge(
           Layer.mergeAll(
             PgliteClient.layer({ transformQueryNames: String.snakeToCamel, transformResultNames: String.snakeToCamel }),
@@ -369,4 +373,31 @@ it.effect("with a prefix and a client that transforms names, storage keeps its o
       ),
     ),
   ),
+)
+
+it.effect("the schema SQL creates the same tables as the migration, and can run twice", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    const schemaSql = PgSyncStore.schemaSql({ tablePrefix: "from_sql" })
+
+    // A migration tool sends the file as is; Pglite takes one statement per query.
+    const statements = schemaSql.split(";\n").filter((statement) => statement.trim() !== "")
+    const runSchemaSql = Effect.forEach(statements, (statement) => sql.unsafe(statement), { discard: true })
+
+    yield* runSchemaSql.pipe(Effect.orDie)
+    yield* runSchemaSql.pipe(Effect.orDie)
+    yield* PgSyncStore.migration({ tablePrefix: "from_migration" }).pipe(Effect.orDie)
+
+    const tablesWithPrefix = (tablePrefix: string) =>
+      sql<{ readonly tableName: string }>`
+        select substring(table_name from ${tablePrefix.length + 2}) as "tableName"
+        from information_schema.tables
+        where table_schema = 'public' and table_name like ${`${tablePrefix}\\_%`}
+        order by table_name`.pipe(Effect.orDie)
+
+    const tablesFromSql = yield* tablesWithPrefix("from_sql")
+
+    expect(tablesFromSql).toHaveLength(5)
+    expect(tablesFromSql).toEqual(yield* tablesWithPrefix("from_migration"))
+  }).pipe(Effect.provide(PgliteClient.layer())),
 )

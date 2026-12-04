@@ -3,8 +3,9 @@ import { expect, it, layer } from "@effect/vitest"
 import { Effect, Layer, Option, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import { CurrentClientWrite } from "../src/current-client-write.ts"
-import { PgSyncStorage } from "../src/server/pg-sync-storage.ts"
-import { SyncStorage, SyncStorageError } from "../src/server/sync-storage.ts"
+import { PgSyncStore } from "../src/server/pg-sync-store.ts"
+import { migratedPgSyncStore } from "./fixtures/pg-sync-store.ts"
+import { SyncStore, SyncStoreError } from "../src/server/sync-store.ts"
 import { SyncWake } from "../src/server/sync-wake.ts"
 import { SyncVersion } from "../src/sync-version.ts"
 import {
@@ -20,7 +21,7 @@ import {
 
 const organizationOne = OrganizationAudience.make({ organizationId: "org_1" })
 
-const TestLayer = Layer.mergeAll(NotesLayer, DocumentsLayer, PgSyncStorage.layer).pipe(
+const TestLayer = Layer.mergeAll(NotesLayer, DocumentsLayer, migratedPgSyncStore()).pipe(
   Layer.provideMerge(Layer.mergeAll(PgliteClient.layer(), SyncWake.layerMemory, AppStore.layer)),
 )
 
@@ -32,14 +33,12 @@ const reset = Effect.gen(function* () {
 })
 
 const listNoteVersions = Effect.gen(function* () {
-  const syncStorage = yield* SyncStorage
+  const syncStore = yield* SyncStore
 
-  return yield* syncStorage.listRowVersionsAfter({
-    view: Notes,
-    audience: organizationOne,
-    cursor: SyncVersion.make(0),
-    limit: 10,
-  })
+  return yield* syncStore.changesAfter(
+    { viewName: Notes.name, audienceKey: organizationOne.key },
+    { cursor: SyncVersion.make(0), limit: 10 },
+  )
 })
 
 layer(TestLayer)("Rowcast.publish", (it) => {
@@ -77,39 +76,36 @@ layer(TestLayer)("Rowcast.publish", (it) => {
     Effect.gen(function* () {
       yield* reset
 
-      const syncStorage = yield* SyncStorage
+      const syncStore = yield* SyncStore
 
       yield* AppSync.publish(NoteWrittenEvent.make({ organizationId: "org_1", noteId: "note_7" })).pipe(
         Effect.provideService(CurrentClientWrite, Option.some({ clientId: "client_1", writeId: "write_1" })),
       )
 
-      const confirmedWriteIds = yield* syncStorage.listConfirmedWriteIds({
-        view: Notes,
-        audience: organizationOne,
-        clientId: "client_1",
-        cursor: SyncVersion.make(0),
-        frameCursor: SyncVersion.make(1),
-      })
+      const confirmedWriteIds = yield* syncStore.confirmedWrites(
+        { viewName: Notes.name, audienceKey: organizationOne.key },
+        { clientId: "client_1", after: SyncVersion.make(0), through: SyncVersion.make(1) },
+      )
 
       expect(confirmedWriteIds).toEqual(["write_1"])
     }),
   )
 })
 
-it.effect("a storage error fails publish with SyncStorageError, which the caller can retry", () =>
+it.effect("a store error fails publish with SyncStoreError, which the caller can retry", () =>
   Effect.gen(function* () {
     const publishError = yield* AppSync.publish(
       NoteWrittenEvent.make({ organizationId: "org_1", noteId: "note_7" }),
     ).pipe(Effect.flip)
 
-    expect(publishError._tag).toBe("SyncStorageError")
+    expect(publishError._tag).toBe("SyncStoreError")
     expect(publishError.cause).toBeDefined()
-    expect(JSON.stringify(Schema.encodeSync(Schema.toCodecJson(SyncStorageError))(publishError))).not.toContain(
+    expect(JSON.stringify(Schema.encodeSync(Schema.toCodecJson(SyncStoreError))(publishError))).not.toContain(
       "never_migrated",
     )
   }).pipe(
     Effect.provide(
-      Layer.mergeAll(NotesLayer, DocumentsLayer, PgSyncStorage.layerStorage({ prefix: "never_migrated" })).pipe(
+      Layer.mergeAll(NotesLayer, DocumentsLayer, PgSyncStore.layer({ tablePrefix: "never_migrated" })).pipe(
         Layer.provideMerge(Layer.mergeAll(PgliteClient.layer(), SyncWake.layerMemory, AppStore.layer)),
       ),
     ),
