@@ -248,7 +248,7 @@ layer(TestLayer)("SyncServer.getSyncStream", (it) => {
       yield* writeNote({ noteId: "note_1", title: "One" })
 
       yield* writeNote({ noteId: "note_1", title: "One, renamed" }).pipe(
-        Effect.provideService(CurrentMutation, Option.some({ clientId: "client_1", writeId: "write_1" })),
+        Effect.provideService(CurrentMutation, Option.some({ clientId: "client_1", mutationId: "write_1" })),
       )
 
       expect(yield* firstMessages({ ...emptyRequest, cursors: [notesCursor(1)] }, 1)).toMatchObject([
@@ -305,11 +305,11 @@ layer(TestLayer)("SyncServer.getSyncStream", (it) => {
       const syncStorage = yield* SyncStorage
 
       yield* writeNote({ noteId: "note_1", title: "One" }).pipe(
-        Effect.provideService(CurrentMutation, Option.some({ clientId: "client_1", writeId: "write_1" })),
+        Effect.provideService(CurrentMutation, Option.some({ clientId: "client_1", mutationId: "write_1" })),
       )
 
-      yield* syncStorage.recordFinishedWrite({ clientId: "client_1", writeId: "write_1" })
-      yield* syncStorage.recordFinishedWrite({ clientId: "client_1", writeId: "write_2" })
+      yield* syncStorage.recordFinishedWrite({ clientId: "client_1", mutationId: "write_1" })
+      yield* syncStorage.recordFinishedWrite({ clientId: "client_1", mutationId: "write_2" })
 
       const messages = yield* firstMessages(
         { ...emptyRequest, unconfirmedWriteIds: ["write_1", "write_2", "write_3"] },
@@ -319,8 +319,8 @@ layer(TestLayer)("SyncServer.getSyncStream", (it) => {
       expect(messages).toMatchObject([
         {
           writes: [
-            { writeId: "write_1", changedViewAudiences: [{ viewName: "Notes", audienceKey: "Organization:org_1" }] },
-            { writeId: "write_2", changedViewAudiences: [] },
+            { mutationId: "write_1", changedViewAudiences: [{ viewName: "Notes", audienceKey: "Organization:org_1" }] },
+            { mutationId: "write_2", changedViewAudiences: [] },
           ],
         },
       ])

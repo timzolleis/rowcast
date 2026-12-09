@@ -243,7 +243,7 @@ export const openSyncStream = (input: {
 
         const finishedWrites = yield* syncStorage.listFinishedWrites({
           clientId: request.clientId,
-          writeIds: request.unconfirmedWriteIds,
+          mutationIds: request.unconfirmedWriteIds,
         })
 
         yield* Queue.offerAll(messages, [

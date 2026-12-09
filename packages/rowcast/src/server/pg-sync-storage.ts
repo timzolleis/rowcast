@@ -171,9 +171,9 @@ const makeStorage = (options?: PgSyncStorageOptions) =>
 
     const findFinishedWritesAfter = SqlSchema.findAll({
       Request: Schema.Struct({ clientId: Schema.String, sequence: Schema.Number }),
-      Result: Schema.Struct({ writeId: Schema.String, sequence: Schema.NumberFromString }),
+      Result: Schema.Struct({ mutationId: Schema.String, sequence: Schema.NumberFromString }),
       execute: (input) => sql`
-        select write_id as "writeId", sequence::text as "sequence" from ${finishedWritesTable}
+        select write_id as "mutationId", sequence::text as "sequence" from ${finishedWritesTable}
         where client_id = ${input.clientId} and sequence > ${input.sequence}
         order by ${finishedWritesTable}.sequence`,
     })
@@ -200,11 +200,11 @@ const makeStorage = (options?: PgSyncStorageOptions) =>
             const pendingChanges = yield* sql<{
               readonly rowId: string
               readonly clientId: string | null
-              readonly writeId: string | null
+              readonly mutationId: string | null
             }>`
               delete from ${pendingChangesTable}
               where view_name = ${viewAudienceKey.viewName} and audience_key = ${viewAudienceKey.audienceKey}
-              returning row_id as "rowId", client_id as "clientId", write_id as "writeId"`
+              returning row_id as "rowId", client_id as "clientId", write_id as "mutationId"`
 
             const rowIds = Array.dedupe(pendingChanges.map(({ rowId }) => rowId))
 
@@ -227,12 +227,12 @@ const makeStorage = (options?: PgSyncStorageOptions) =>
               do update set version = excluded.version, changed_at = excluded.changed_at`
 
             const writeRows: ReadonlyArray<WriteRowRecord> = Array.getSomes(
-              pendingChanges.map(({ rowId, clientId, writeId }) =>
-                clientId === null || writeId === null
+              pendingChanges.map(({ rowId, clientId, mutationId }) =>
+                clientId === null || mutationId === null
                   ? Option.none()
                   : Option.some({
                       client_id: clientId,
-                      write_id: writeId,
+                      write_id: mutationId,
                       view_name: viewAudienceKey.viewName,
                       audience_key: viewAudienceKey.audienceKey,
                       row_id: rowId,
@@ -265,41 +265,41 @@ const makeStorage = (options?: PgSyncStorageOptions) =>
     const pendingChangeRecords = (input: {
       readonly change: ViewChange
       readonly clientId: string | null
-      readonly writeId: string | null
+      readonly mutationId: string | null
     }) =>
       Array.dedupe(input.change.ids).map((rowId) => ({
         view_name: input.change.view.name,
         audience_key: input.change.audience.key,
         row_id: rowId,
         client_id: input.clientId,
-        write_id: input.writeId,
+        write_id: input.mutationId,
       }))
 
-    const finishedWritesWithIds = (input: { readonly clientId: string; readonly writeIds: ReadonlyArray<string> }) =>
+    const finishedWritesWithIds = (input: { readonly clientId: string; readonly mutationIds: ReadonlyArray<string> }) =>
       Effect.gen(function* () {
-        const { clientId, writeIds } = input
+        const { clientId, mutationIds } = input
 
-        if (!Array.isReadonlyArrayNonEmpty(writeIds)) return []
+        if (!Array.isReadonlyArrayNonEmpty(mutationIds)) return []
 
-        const finishedWrites = yield* sql<{ readonly writeId: string }>`
-          select write_id as "writeId" from ${finishedWritesTable}
-          where client_id = ${clientId} and write_id in ${sql.in(writeIds)}
+        const finishedWrites = yield* sql<{ readonly mutationId: string }>`
+          select write_id as "mutationId" from ${finishedWritesTable}
+          where client_id = ${clientId} and write_id in ${sql.in(mutationIds)}
           order by sequence`
 
-        const changedViewAudiences = yield* sql<ViewAudienceKey & { readonly writeId: string }>`
-          select write_id as "writeId", view_name as "viewName", audience_key as "audienceKey"
+        const changedViewAudiences = yield* sql<ViewAudienceKey & { readonly mutationId: string }>`
+          select write_id as "mutationId", view_name as "viewName", audience_key as "audienceKey"
           from ${writeRowsTable}
-          where client_id = ${clientId} and write_id in ${sql.in(writeIds)}
+          where client_id = ${clientId} and write_id in ${sql.in(mutationIds)}
           union
-          select write_id as "writeId", view_name as "viewName", audience_key as "audienceKey"
+          select write_id as "mutationId", view_name as "viewName", audience_key as "audienceKey"
           from ${pendingChangesTable}
-          where client_id = ${clientId} and write_id in ${sql.in(writeIds)}
+          where client_id = ${clientId} and write_id in ${sql.in(mutationIds)}
           order by "viewName", "audienceKey"`
 
-        return finishedWrites.map(({ writeId }) => ({
-          writeId,
+        return finishedWrites.map(({ mutationId }) => ({
+          mutationId,
           changedViewAudiences: changedViewAudiences
-            .filter((changedViewAudience) => changedViewAudience.writeId === writeId)
+            .filter((changedViewAudience) => changedViewAudience.mutationId === mutationId)
             .map(({ viewName, audienceKey }) => ({ viewName, audienceKey })),
         }))
       }).pipe(SyncStorageError.refail)
@@ -307,10 +307,10 @@ const makeStorage = (options?: PgSyncStorageOptions) =>
     return SyncStorage.of({
       recordChanges: Effect.fn("PgSyncStorage.recordChanges")(function* ({ changes, clientMutation }) {
         const clientId = Option.getOrNull(Option.map(clientMutation, (write) => write.clientId))
-        const writeId = Option.getOrNull(Option.map(clientMutation, (write) => write.writeId))
+        const mutationId = Option.getOrNull(Option.map(clientMutation, (write) => write.mutationId))
 
         const records: ReadonlyArray<PendingChangeRecord> = changes.flatMap((change) =>
-          pendingChangeRecords({ change, clientId, writeId }),
+          pendingChangeRecords({ change, clientId, mutationId }),
         )
 
         if (!Array.isReadonlyArrayNonEmpty(records)) return
@@ -363,8 +363,8 @@ const makeStorage = (options?: PgSyncStorageOptions) =>
         })
       }),
       listConfirmedWriteIds: Effect.fn("PgSyncStorage.listConfirmedWriteIds")(function* (input) {
-        const confirmedWrites = yield* sql<{ readonly writeId: string }>`
-          select write_rows.write_id as "writeId"
+        const confirmedWrites = yield* sql<{ readonly mutationId: string }>`
+          select write_rows.write_id as "mutationId"
           from ${writeRowsTable} write_rows
           join ${rowVersionsTable} row_versions
             on row_versions.view_name = write_rows.view_name
@@ -377,7 +377,7 @@ const makeStorage = (options?: PgSyncStorageOptions) =>
           having max(row_versions.version) > ${input.cursor} and max(row_versions.version) <= ${input.frameCursor}
           order by write_rows.write_id`.pipe(SyncStorageError.refail)
 
-        return confirmedWrites.map(({ writeId }) => writeId)
+        return confirmedWrites.map(({ mutationId }) => mutationId)
       }),
       recordFinishedWrite: Effect.fn("PgSyncStorage.recordFinishedWrite")(function* (clientMutation) {
         const finishedAt = DateTime.toDateUtc(yield* DateTime.now)
@@ -388,7 +388,7 @@ const makeStorage = (options?: PgSyncStorageOptions) =>
               sql`select pg_advisory_xact_lock(hashtext(${clientMutation.clientId}))`,
               sql`
                 insert into ${finishedWritesTable} (client_id, write_id, finished_at)
-                values (${clientMutation.clientId}, ${clientMutation.writeId}, ${finishedAt})
+                values (${clientMutation.clientId}, ${clientMutation.mutationId}, ${finishedAt})
                 on conflict do nothing`,
             ),
           )
@@ -408,7 +408,7 @@ const makeStorage = (options?: PgSyncStorageOptions) =>
         return {
           finishedWrites: yield* finishedWritesWithIds({
             clientId,
-            writeIds: newlyFinished.map(({ writeId }) => writeId),
+            mutationIds: newlyFinished.map(({ mutationId }) => mutationId),
           }),
           sequence: newlyFinished.at(-1)?.sequence ?? sequence,
         }

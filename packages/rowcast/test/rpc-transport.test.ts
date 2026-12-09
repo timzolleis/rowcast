@@ -88,8 +88,8 @@ const reset = Effect.gen(function* () {
   yield* Ref.set(appStore.notes, [])
 })
 
-const asClientMutation = (writeId: string) =>
-  Effect.provideService(CurrentMutation, Option.some({ clientId: "client_1", writeId }))
+const asClientMutation = (mutationId: string) =>
+  Effect.provideService(CurrentMutation, Option.some({ clientId: "client_1", mutationId }))
 
 layer(TestLayer)("Rowcast over Effect RPC", (it) => {
   it.effect("a write made over RPC is confirmed on the same client's stream", () =>
@@ -120,7 +120,7 @@ layer(TestLayer)("Rowcast over Effect RPC", (it) => {
       expect(messagesAfterWrite).toContainEqual(
         expect.objectContaining({
           writes: [
-            { writeId: "write_1", changedViewAudiences: [{ viewName: "Notes", audienceKey: "Organization:org_1" }] },
+            { mutationId: "write_1", changedViewAudiences: [{ viewName: "Notes", audienceKey: "Organization:org_1" }] },
           ],
         }),
       )
@@ -142,7 +142,7 @@ layer(TestLayer)("Rowcast over Effect RPC", (it) => {
       yield* rpcClient.TouchNothing().pipe(asClientMutation("write_2"))
 
       expect(yield* Queue.take(messages)).toMatchObject({
-        writes: [{ writeId: "write_2", changedViewAudiences: [] }],
+        writes: [{ mutationId: "write_2", changedViewAudiences: [] }],
       })
     }).pipe(Effect.scoped),
   )

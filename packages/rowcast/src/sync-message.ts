@@ -25,7 +25,7 @@ export const AudienceDropped = Schema.TaggedStruct("AudienceDropped", {
 export const WritesFinished = Schema.TaggedStruct("WritesFinished", {
   writes: Schema.Array(
     Schema.Struct({
-      writeId: Schema.String,
+      mutationId: Schema.String,
       changedViewAudiences: Schema.Array(Schema.Struct({ viewName: Schema.String, audienceKey: Schema.String })),
     }),
   ),

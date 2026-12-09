@@ -476,7 +476,7 @@ const openSyncClient = (input: {
         Effect.fn("SyncClient.action", { attributes: { "rowcast.view": syncedView.name } })(function* (
           actionInput: Input,
         ) {
-          const writeId = yield* Effect.sync(() => SecureRandom.uuidV4Unsafe())
+          const mutationId = yield* Effect.sync(() => SecureRandom.uuidV4Unsafe())
           const rowEdits: Array<RowsEdit<Row>> = []
 
           definition.optimistic(actionInput, {
@@ -514,7 +514,7 @@ const openSyncClient = (input: {
           }
 
           const pendingWrite: PendingWrite = {
-            writeId,
+            mutationId,
             viewName: syncedView.name,
             editRows,
             touchedPairKeys: Option.none(),
@@ -527,11 +527,11 @@ const openSyncClient = (input: {
           }))
 
           return yield* definition.send(actionInput).pipe(
-            Effect.provideService(CurrentMutation, Option.some({ clientId, writeId })),
+            Effect.provideService(CurrentMutation, Option.some({ clientId, mutationId })),
             Effect.onError(() =>
               SubscriptionRef.update(stateRef, (state) => ({
                 ...state,
-                pendingWrites: state.pendingWrites.filter((current) => current.writeId !== writeId),
+                pendingWrites: state.pendingWrites.filter((current) => current.mutationId !== mutationId),
               })),
             ),
           )

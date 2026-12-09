@@ -26,13 +26,16 @@ const reset = Effect.gen(function* () {
     sync_finished_writes`.pipe(Effect.orDie)
 })
 
-const recordNoteChanges = (input: { readonly ids: ReadonlyArray<string>; readonly writeId: Option.Option<string> }) =>
+const recordNoteChanges = (input: {
+  readonly ids: ReadonlyArray<string>
+  readonly mutationId: Option.Option<string>
+}) =>
   Effect.gen(function* () {
     const syncStorage = yield* SyncStorage
 
     yield* syncStorage.recordChanges({
       changes: [{ ...notesForOrganizationOne, ids: input.ids }],
-      clientMutation: Option.map(input.writeId, (writeId): ClientMutation => ({ clientId, writeId })),
+      clientMutation: Option.map(input.mutationId, (mutationId): ClientMutation => ({ clientId, mutationId })),
     })
   })
 
@@ -74,8 +77,8 @@ layer(TestLayer)("PgSyncStorage", (it) => {
   it.effect("each changed row gets the next version", () =>
     Effect.gen(function* () {
       yield* reset
-      yield* recordNoteChanges({ ids: ["note_1", "note_2"], writeId: Option.none() })
-      yield* recordNoteChanges({ ids: ["note_3"], writeId: Option.none() })
+      yield* recordNoteChanges({ ids: ["note_1", "note_2"], mutationId: Option.none() })
+      yield* recordNoteChanges({ ids: ["note_3"], mutationId: Option.none() })
 
       const syncStorage = yield* SyncStorage
 
@@ -93,7 +96,7 @@ layer(TestLayer)("PgSyncStorage", (it) => {
     Effect.gen(function* () {
       yield* reset
 
-      yield* Effect.forEach([1, 2, 3, 4, 5], () => recordNoteChanges({ ids: ["note_1"], writeId: Option.none() }), {
+      yield* Effect.forEach([1, 2, 3, 4, 5], () => recordNoteChanges({ ids: ["note_1"], mutationId: Option.none() }), {
         discard: true,
       })
 
@@ -128,7 +131,7 @@ layer(TestLayer)("PgSyncStorage", (it) => {
 
       const versionsInsideTransaction = yield* sql.withTransaction(
         Effect.gen(function* () {
-          yield* recordNoteChanges({ ids: ["note_1"], writeId: Option.none() })
+          yield* recordNoteChanges({ ids: ["note_1"], mutationId: Option.none() })
 
           return yield* listNoteVersions({ cursor: 0, limit: 10 })
         }),
@@ -149,7 +152,7 @@ layer(TestLayer)("PgSyncStorage", (it) => {
       yield* sql
         .withTransaction(
           Effect.gen(function* () {
-            yield* recordNoteChanges({ ids: ["note_1"], writeId: Option.none() })
+            yield* recordNoteChanges({ ids: ["note_1"], mutationId: Option.none() })
 
             return yield* new WriteRolledBack()
           }),
@@ -188,7 +191,7 @@ layer(TestLayer)("PgSyncStorage", (it) => {
       const syncStorage = yield* SyncStorage
 
       yield* sql`alter table sync_version_counters rename to sync_version_counters_away`.pipe(Effect.orDie)
-      yield* recordNoteChanges({ ids: ["note_1"], writeId: Option.none() })
+      yield* recordNoteChanges({ ids: ["note_1"], mutationId: Option.none() })
       yield* sql`alter table sync_version_counters_away rename to sync_version_counters`.pipe(Effect.orDie)
 
       const versionsBeforeUpkeep = yield* listNoteVersions({ cursor: 0, limit: 10 })
@@ -203,7 +206,7 @@ layer(TestLayer)("PgSyncStorage", (it) => {
   it.effect("a write is confirmed in the frame that brings its last row", () =>
     Effect.gen(function* () {
       yield* reset
-      yield* recordNoteChanges({ ids: ["note_1", "note_2"], writeId: Option.some("write_1") })
+      yield* recordNoteChanges({ ids: ["note_1", "note_2"], mutationId: Option.some("write_1") })
 
       expect(yield* listConfirmedNoteWriteIds({ cursor: 0, frameCursor: 1 })).toEqual([])
       expect(yield* listConfirmedNoteWriteIds({ cursor: 1, frameCursor: 2 })).toEqual(["write_1"])
@@ -213,9 +216,9 @@ layer(TestLayer)("PgSyncStorage", (it) => {
   it.effect("a confirmation follows its row when a later write moves the row", () =>
     Effect.gen(function* () {
       yield* reset
-      yield* recordNoteChanges({ ids: ["note_1"], writeId: Option.some("write_1") })
-      yield* recordNoteChanges({ ids: ["note_2"], writeId: Option.none() })
-      yield* recordNoteChanges({ ids: ["note_1"], writeId: Option.none() })
+      yield* recordNoteChanges({ ids: ["note_1"], mutationId: Option.some("write_1") })
+      yield* recordNoteChanges({ ids: ["note_2"], mutationId: Option.none() })
+      yield* recordNoteChanges({ ids: ["note_1"], mutationId: Option.none() })
 
       expect(yield* listNoteVersions({ cursor: 0, limit: 1 })).toEqual([{ rowId: "note_2", version: 2 }])
       expect(yield* listConfirmedNoteWriteIds({ cursor: 0, frameCursor: 2 })).toEqual([])
@@ -232,7 +235,7 @@ layer(TestLayer)("PgSyncStorage", (it) => {
 
       yield* syncStorage.recordChanges({
         changes: [{ ...notesForOrganizationOne, ids: ["note_1"] }],
-        clientMutation: Option.some({ clientId: "client_2", writeId: "write_9" }),
+        clientMutation: Option.some({ clientId: "client_2", mutationId: "write_9" }),
       })
 
       expect(yield* listConfirmedNoteWriteIds({ cursor: 0, frameCursor: 1 })).toEqual([])
@@ -245,14 +248,16 @@ layer(TestLayer)("PgSyncStorage", (it) => {
 
       const syncStorage = yield* SyncStorage
 
-      yield* recordNoteChanges({ ids: ["note_1"], writeId: Option.some("write_1") })
-      yield* syncStorage.recordFinishedWrite({ clientId, writeId: "write_1" })
-      yield* syncStorage.recordFinishedWrite({ clientId, writeId: "write_2" })
-      yield* recordNoteChanges({ ids: ["note_2"], writeId: Option.some("write_3") })
+      yield* recordNoteChanges({ ids: ["note_1"], mutationId: Option.some("write_1") })
+      yield* syncStorage.recordFinishedWrite({ clientId, mutationId: "write_1" })
+      yield* syncStorage.recordFinishedWrite({ clientId, mutationId: "write_2" })
+      yield* recordNoteChanges({ ids: ["note_2"], mutationId: Option.some("write_3") })
 
-      expect(yield* syncStorage.listFinishedWrites({ clientId, writeIds: ["write_1", "write_2", "write_3"] })).toEqual([
-        { writeId: "write_1", changedViewAudiences: [{ viewName: "Notes", audienceKey: "org_1" }] },
-        { writeId: "write_2", changedViewAudiences: [] },
+      expect(
+        yield* syncStorage.listFinishedWrites({ clientId, mutationIds: ["write_1", "write_2", "write_3"] }),
+      ).toEqual([
+        { mutationId: "write_1", changedViewAudiences: [{ viewName: "Notes", audienceKey: "org_1" }] },
+        { mutationId: "write_2", changedViewAudiences: [] },
       ])
     }),
   )
@@ -263,9 +268,9 @@ layer(TestLayer)("PgSyncStorage", (it) => {
 
       const syncStorage = yield* SyncStorage
 
-      yield* recordNoteChanges({ ids: ["note_1"], writeId: Option.none() })
+      yield* recordNoteChanges({ ids: ["note_1"], mutationId: Option.none() })
       yield* TestClock.adjust("31 days")
-      yield* recordNoteChanges({ ids: ["note_2"], writeId: Option.none() })
+      yield* recordNoteChanges({ ids: ["note_2"], mutationId: Option.none() })
       yield* syncStorage.deleteRecordsOlderThan(Duration.days(30))
 
       expect(yield* listNoteVersions({ cursor: 0, limit: 10 })).toEqual([{ rowId: "note_2", version: 2 }])
@@ -278,7 +283,7 @@ layer(TestLayer)("PgSyncStorage", (it) => {
 
       const noteIds = Array.makeBy(12, (noteIndex) => `note_${noteIndex + 1}`)
 
-      yield* Effect.forEach(noteIds, (noteId) => recordNoteChanges({ ids: [noteId], writeId: Option.none() }), {
+      yield* Effect.forEach(noteIds, (noteId) => recordNoteChanges({ ids: [noteId], mutationId: Option.none() }), {
         discard: true,
       })
 
@@ -297,15 +302,15 @@ layer(TestLayer)("PgSyncStorage", (it) => {
       yield* reset
 
       const syncStorage = yield* SyncStorage
-      const writeIds = Array.makeBy(12, (writeIndex) => `write_${writeIndex + 1}`)
+      const mutationIds = Array.makeBy(12, (writeIndex) => `write_${writeIndex + 1}`)
 
-      yield* Effect.forEach(writeIds, (writeId) => syncStorage.recordFinishedWrite({ clientId, writeId }), {
+      yield* Effect.forEach(mutationIds, (mutationId) => syncStorage.recordFinishedWrite({ clientId, mutationId }), {
         discard: true,
       })
 
       const newlyFinished = yield* syncStorage.listFinishedWritesAfter({ clientId, sequence: 0 })
 
-      expect(newlyFinished.finishedWrites.map(({ writeId }) => writeId)).toEqual(writeIds)
+      expect(newlyFinished.finishedWrites.map(({ mutationId }) => mutationId)).toEqual(mutationIds)
       expect(newlyFinished.sequence).toBe(yield* syncStorage.getFinishedWriteSequence(clientId))
     }),
   )

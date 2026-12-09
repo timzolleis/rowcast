@@ -16,7 +16,7 @@ export type ConfirmedRows = {
 }
 
 export type PendingWrite = {
-  readonly writeId: string
+  readonly mutationId: string
   readonly viewName: string
   readonly editRows: RowsEdit<unknown>
   readonly touchedPairKeys: Option.Option<ReadonlyArray<ViewAudiencePair>>
@@ -133,7 +133,7 @@ export const stateAfterMessage = (input: {
                 : confirmedRows.cursor,
         }),
         pendingWrites: state.pendingWrites.map((pendingWrite) =>
-          rowsFrame.confirmedWriteIds.includes(pendingWrite.writeId)
+          rowsFrame.confirmedWriteIds.includes(pendingWrite.mutationId)
             ? { ...pendingWrite, confirmedPairKeys: [...pendingWrite.confirmedPairKeys, framePairKey] }
             : pendingWrite,
         ),
@@ -150,7 +150,7 @@ export const stateAfterMessage = (input: {
     WritesFinished: (writesFinished) => ({
       ...state,
       pendingWrites: state.pendingWrites.map((pendingWrite) => {
-        const finishedWrite = writesFinished.writes.find(({ writeId }) => writeId === pendingWrite.writeId)
+        const finishedWrite = writesFinished.writes.find(({ mutationId }) => mutationId === pendingWrite.mutationId)
 
         return finishedWrite === undefined
           ? pendingWrite
@@ -169,7 +169,7 @@ export const ownTabState = (state: ClientState): TabState => ({
   watchedAudienceKeys: state.watchedAudienceKeys.toSorted(),
   unconfirmedWriteIds: state.pendingWrites
     .filter((pendingWrite) => Option.isNone(pendingWrite.touchedPairKeys))
-    .map((pendingWrite) => pendingWrite.writeId),
+    .map((pendingWrite) => pendingWrite.mutationId),
 })
 
 export const watchedKeysInAllTabs = (state: ClientState) =>

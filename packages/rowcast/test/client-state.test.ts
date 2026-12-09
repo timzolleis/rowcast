@@ -23,7 +23,7 @@ const movingDocumentState: ClientState = {
   watchedAudienceKeys: ["Batch:watched"],
   pendingWrites: [
     {
-      writeId: "write_1",
+      mutationId: "write_1",
       viewName: "Documents",
       editRows: (audienceKey, rowPerId) => rowPerId,
       touchedPairKeys: Option.none(),
@@ -42,14 +42,14 @@ const watchedBatchFrame = RowsFrame.make({
 })
 
 const writeFinishedInBothBatches = WritesFinished.make({
-  writes: [{ writeId: "write_1", changedViewAudiences: [documentsInBatch("stored"), documentsInBatch("watched")] }],
+  writes: [{ mutationId: "write_1", changedViewAudiences: [documentsInBatch("stored"), documentsInBatch("watched")] }],
 })
 
 it("a write settles without a frame for a stored audience nobody watches", () => {
   const finishedState = stateAfterMessage({ state: movingDocumentState, message: writeFinishedInBothBatches, views })
   const confirmedState = stateAfterMessage({ state: finishedState, message: watchedBatchFrame, views })
 
-  expect(finishedState.pendingWrites.map(({ writeId }) => writeId)).toEqual(["write_1"])
+  expect(finishedState.pendingWrites.map(({ mutationId }) => mutationId)).toEqual(["write_1"])
   expect(confirmedState.pendingWrites).toEqual([])
 })
 
@@ -62,7 +62,7 @@ it("a write waits for every audience it touched that is watched", () => {
   const finishedState = stateAfterMessage({ state: bothWatchedState, message: writeFinishedInBothBatches, views })
   const confirmedState = stateAfterMessage({ state: finishedState, message: watchedBatchFrame, views })
 
-  expect(confirmedState.pendingWrites.map(({ writeId }) => writeId)).toEqual(["write_1"])
+  expect(confirmedState.pendingWrites.map(({ mutationId }) => mutationId)).toEqual(["write_1"])
 })
 
 it("the request sends cursors only for audiences that are eager or watched", () => {
