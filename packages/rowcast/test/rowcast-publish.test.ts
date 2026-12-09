@@ -5,7 +5,7 @@ import { SqlClient } from "effect/sql"
 import { CurrentClientWrite } from "../src/current-client-write.ts"
 import { PgSyncStorage } from "../src/server/pg-sync-storage.ts"
 import { SyncStorage, SyncStorageError } from "../src/server/sync-storage.ts"
-import { SyncWake } from "../src/server/sync-wake.ts"
+import { SyncReactivity } from "../src/server/sync-reactivity.ts"
 import { SyncVersion } from "../src/sync-version.ts"
 import {
   AppStore,
@@ -21,7 +21,7 @@ import {
 const organizationOne = OrganizationAudience.make({ organizationId: "org_1" })
 
 const TestLayer = Layer.mergeAll(NotesLayer, DocumentsLayer, PgSyncStorage.layer).pipe(
-  Layer.provideMerge(Layer.mergeAll(PgliteClient.layer(), SyncWake.layerMemory, AppStore.layer)),
+  Layer.provideMerge(Layer.mergeAll(PgliteClient.layer(), SyncReactivity.layerMemory, AppStore.layer)),
 )
 
 const reset = Effect.gen(function* () {
@@ -110,7 +110,7 @@ it.effect("a storage error fails publish with SyncStorageError, which the caller
   }).pipe(
     Effect.provide(
       Layer.mergeAll(NotesLayer, DocumentsLayer, PgSyncStorage.layerStorage({ prefix: "never_migrated" })).pipe(
-        Layer.provideMerge(Layer.mergeAll(PgliteClient.layer(), SyncWake.layerMemory, AppStore.layer)),
+        Layer.provideMerge(Layer.mergeAll(PgliteClient.layer(), SyncReactivity.layerMemory, AppStore.layer)),
       ),
     ),
   ),

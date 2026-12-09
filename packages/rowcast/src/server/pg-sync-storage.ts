@@ -1,7 +1,7 @@
 import { Array, Data, DateTime, Effect, Layer, Option, Order, Schema } from "effect"
 import { Migrator, SqlClient, SqlSchema } from "effect/sql"
 import { SyncStorage, SyncStorageError } from "./sync-storage.ts"
-import { clientWakeKey, SyncWake, viewAudienceWakeKey } from "./sync-wake.ts"
+import { clientSyncKey, SyncReactivity, viewAudienceSyncKey } from "./sync-reactivity.ts"
 import type { ViewChange } from "./sync-storage.ts"
 import { SyncVersion } from "../sync-version.ts"
 
@@ -129,7 +129,7 @@ const viewAudienceKeyOrder = Order.combine(
 const makeStorage = (options?: PgSyncStorageOptions) =>
   Effect.gen(function* () {
     const sql = (yield* SqlClient.SqlClient).withoutTransforms()
-    const syncWake = yield* SyncWake
+    const syncReactivity = yield* SyncReactivity
     const tables = tableNames(options)
     const pendingChangesTable = sql(tables.pendingChanges)
     const versionCountersTable = sql(tables.versionCounters)
@@ -251,7 +251,7 @@ const makeStorage = (options?: PgSyncStorageOptions) =>
         .pipe(
           SyncStorageError.refail,
           Effect.flatMap((numberedRows) =>
-            numberedRows ? syncWake.notify([viewAudienceWakeKey(viewAudienceKey)]) : Effect.void,
+            numberedRows ? syncReactivity.invalidate([viewAudienceSyncKey(viewAudienceKey)]) : Effect.void,
           ),
         )
 
@@ -394,7 +394,7 @@ const makeStorage = (options?: PgSyncStorageOptions) =>
           )
           .pipe(SyncStorageError.refail)
 
-        yield* sql.afterCommit(syncWake.notify([clientWakeKey(clientWrite.clientId)]))
+        yield* sql.afterCommit(syncReactivity.invalidate([clientSyncKey(clientWrite.clientId)]))
       }),
       listFinishedWrites: Effect.fn("PgSyncStorage.listFinishedWrites")(finishedWritesWithIds),
       getFinishedWriteSequence: Effect.fn("PgSyncStorage.getFinishedWriteSequence")(function* (clientId) {
@@ -444,7 +444,7 @@ const layerMigrations = (options?: PgSyncStorageOptions): Layer.Layer<never, nev
 
 const layerStorage = (
   options?: PgSyncStorageOptions,
-): Layer.Layer<SyncStorage, never, SqlClient.SqlClient | SyncWake> => {
+): Layer.Layer<SyncStorage, never, SqlClient.SqlClient | SyncReactivity> => {
   tableNames(options)
 
   return Layer.effect(SyncStorage, makeStorage(options))
@@ -452,7 +452,7 @@ const layerStorage = (
 
 const layerPrefixed = (
   options: PgSyncStorageOptions,
-): Layer.Layer<SyncStorage, never, SqlClient.SqlClient | SyncWake> =>
+): Layer.Layer<SyncStorage, never, SqlClient.SqlClient | SyncReactivity> =>
   layerStorage(options).pipe(Layer.provide(layerMigrations(options)))
 
 const layer = layerPrefixed({})

@@ -17,7 +17,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./indexed-db": "./src/indexed-db.ts",
-    "./sql-pg": "./src/server/pg-sync-wake.ts",
+    "./sql-pg": "./src/server/pg-sync-reactivity.ts",
     "./atom": "./src/atom/index.ts",
     "./effect-ui": "./src/effect-ui/index.ts",
     "./tanstack-db": "./src/tanstack-db/index.ts"
@@ -33,8 +33,8 @@
         "default": "./dist/indexed-db.js"
       },
       "./sql-pg": {
-        "types": "./dist/server/pg-sync-wake.d.ts",
-        "default": "./dist/server/pg-sync-wake.js"
+        "types": "./dist/server/pg-sync-reactivity.d.ts",
+        "default": "./dist/server/pg-sync-reactivity.js"
       },
       "./atom": {
         "types": "./dist/atom/index.d.ts",

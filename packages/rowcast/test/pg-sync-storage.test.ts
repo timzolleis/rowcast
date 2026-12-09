@@ -5,7 +5,7 @@ import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
 import { PgSyncStorage } from "../src/server/pg-sync-storage.ts"
 import { SyncStorage } from "../src/server/sync-storage.ts"
-import { SyncWake } from "../src/server/sync-wake.ts"
+import { SyncReactivity } from "../src/server/sync-reactivity.ts"
 import type { ClientWrite } from "../src/server/sync-storage.ts"
 import { firstSyncVersion, SyncVersion } from "../src/sync-version.ts"
 
@@ -16,7 +16,7 @@ const membersForOrganizationOne = { view: { name: "Members" }, audience: { key: 
 const clientId = "client_1"
 
 const TestLayer = PgSyncStorage.layer.pipe(
-  Layer.provideMerge(Layer.mergeAll(PgliteClient.layer(), SyncWake.layerMemory)),
+  Layer.provideMerge(Layer.mergeAll(PgliteClient.layer(), SyncReactivity.layerMemory)),
 )
 
 const reset = Effect.gen(function* () {
@@ -363,7 +363,7 @@ it.effect("with a prefix and a client that transforms names, storage keeps its o
         Layer.provideMerge(
           Layer.mergeAll(
             PgliteClient.layer({ transformQueryNames: String.snakeToCamel, transformResultNames: String.snakeToCamel }),
-            SyncWake.layerMemory,
+            SyncReactivity.layerMemory,
           ),
         ),
       ),

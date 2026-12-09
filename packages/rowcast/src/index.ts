@@ -33,7 +33,7 @@ export { SyncMaintenance } from "./server/sync-maintenance.ts"
 
 export { SyncStorage, SyncStorageError } from "./server/sync-storage.ts"
 
-export { SyncWake } from "./server/sync-wake.ts"
+export { SyncReactivity } from "./server/sync-reactivity.ts"
 
 export {
   AudienceDropped,

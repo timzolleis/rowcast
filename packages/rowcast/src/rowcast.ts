@@ -8,7 +8,7 @@ import { SyncStorage } from "./server/sync-storage.ts"
 import type { SyncStorageError } from "./server/sync-storage.ts"
 import { openSyncStream } from "./server/sync-stream.ts"
 import type { ViewReaders } from "./server/sync-stream.ts"
-import type { SyncWake } from "./server/sync-wake.ts"
+import type { SyncReactivity } from "./server/sync-reactivity.ts"
 import { SyncMessage, SyncRequest } from "./sync-message.ts"
 import { ViewChange } from "./synced-view.ts"
 import type { SyncedView, SyncedViewService, ViewChangeRoute } from "./synced-view.ts"
@@ -67,10 +67,10 @@ export interface Rowcast<Name extends string, ViewService, StreamRequirements> {
   ) => Effect.Effect<void, SyncStorageError, SyncStorage | ViewService>
   readonly stream: (
     request: SyncRequest,
-  ) => Stream.Stream<SyncMessage, never, StreamRequirements | SyncStorage | SyncWake>
+  ) => Stream.Stream<SyncMessage, never, StreamRequirements | SyncStorage | SyncReactivity>
   readonly handleEndpoint: (input: {
     readonly payload: SyncRequest
-  }) => Effect.Effect<Stream.Stream<SyncMessage>, never, StreamRequirements | SyncStorage | SyncWake>
+  }) => Effect.Effect<Stream.Stream<SyncMessage>, never, StreamRequirements | SyncStorage | SyncReactivity>
   readonly rpc: ReturnType<typeof syncRpc<Name>>
   readonly endpoint: <const Path extends `/${string}`>(
     path: Path,
@@ -155,7 +155,7 @@ const makeWithViews = <Name extends string, ViewService, StreamRequirements>(
       request,
     }),
   handleEndpoint: ({ payload }) =>
-    Effect.map(Effect.context<StreamRequirements | SyncStorage | SyncWake>(), (context) =>
+    Effect.map(Effect.context<StreamRequirements | SyncStorage | SyncReactivity>(), (context) =>
       Stream.provideContext(
         openSyncStream({
           pageSize: options.pageSize,

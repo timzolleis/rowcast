@@ -9,7 +9,7 @@ import { PgSyncStorage } from "../src/server/pg-sync-storage.ts"
 import { SyncStorage, SyncStorageError } from "../src/server/sync-storage.ts"
 import { messageBufferSize, openSyncStream } from "../src/server/sync-stream.ts"
 import type { ViewAudienceReader } from "../src/server/sync-stream.ts"
-import { SyncWake } from "../src/server/sync-wake.ts"
+import { SyncReactivity } from "../src/server/sync-reactivity.ts"
 import type { SyncedRow, SyncMessage, SyncRequest } from "../src/sync-message.ts"
 import { SyncVersion } from "../src/sync-version.ts"
 import {
@@ -29,7 +29,7 @@ const TestLayer = Layer.mergeAll(
   OrganizationAudienceLayer,
   BatchAudienceLayer,
   PgSyncStorage.layer,
-).pipe(Layer.provideMerge(Layer.mergeAll(PgliteClient.layer(), SyncWake.layerMemory, AppStore.layer)))
+).pipe(Layer.provideMerge(Layer.mergeAll(PgliteClient.layer(), SyncReactivity.layerMemory, AppStore.layer)))
 
 const currentUser = CurrentUser.of({ userId: "user_1", organizationIds: ["org_1"], readableBatchIds: ["batch_1"] })
 

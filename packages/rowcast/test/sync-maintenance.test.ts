@@ -6,11 +6,11 @@ import { TestClock } from "effect/testing"
 import { PgSyncStorage } from "../src/server/pg-sync-storage.ts"
 import { SyncMaintenance } from "../src/server/sync-maintenance.ts"
 import { SyncStorage, SyncStorageError } from "../src/server/sync-storage.ts"
-import { SyncWake } from "../src/server/sync-wake.ts"
+import { SyncReactivity } from "../src/server/sync-reactivity.ts"
 import { SyncVersion } from "../src/sync-version.ts"
 
 const StorageLayer = PgSyncStorage.layer.pipe(
-  Layer.provideMerge(Layer.mergeAll(PgliteClient.layer(), SyncWake.layerMemory)),
+  Layer.provideMerge(Layer.mergeAll(PgliteClient.layer(), SyncReactivity.layerMemory)),
 )
 
 const notesInOrganizationOne = { view: { name: "Notes" }, audience: { key: "Organization:org_1" } }

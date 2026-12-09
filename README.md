@@ -12,14 +12,14 @@ pnpm add @rowcast/core@beta effect
 
 One package, with an entry per optional part. Each needs its own peer installed:
 
-| Entry                       | For                                   | Also install               |
-| --------------------------- | ------------------------------------- | -------------------------- |
-| `@rowcast/core`             | server and client                     |                            |
-| `@rowcast/core/sql-pg`      | wakes across servers through Postgres | `@effect/sql-pg`           |
-| `@rowcast/core/indexed-db`  | rows kept in the browser              | `@effect/platform-browser` |
-| `@rowcast/core/tanstack-db` | TanStack DB collections               | `@tanstack/db`             |
-| `@rowcast/core/effect-ui`   | Effect UI queries                     |                            |
-| `@rowcast/core/atom`        | Effect atoms                          |                            |
+| Entry                       | For                                          | Also install               |
+| --------------------------- | -------------------------------------------- | -------------------------- |
+| `@rowcast/core`             | server and client                            |                            |
+| `@rowcast/core/sql-pg`      | invalidation across servers through Postgres | `@effect/sql-pg`           |
+| `@rowcast/core/indexed-db`  | rows kept in the browser                     | `@effect/platform-browser` |
+| `@rowcast/core/tanstack-db` | TanStack DB collections                      | `@tanstack/db`             |
+| `@rowcast/core/effect-ui`   | Effect UI queries                            |                            |
+| `@rowcast/core/atom`        | Effect atoms                                 |                            |
 
 ## Server
 
@@ -202,27 +202,28 @@ The SSE endpoint writes a keep-alive comment every 15 seconds, so proxies keep a
 Give it storage, once:
 
 ```ts
-const SyncStorageLayer = PgSyncStorage.layer.pipe(Layer.provide(SyncWake.layerMemory))
+const SyncStorageLayer = PgSyncStorage.layer.pipe(Layer.provide(SyncReactivity.layerMemory))
 ```
 
-It uses your `SqlClient`, so it joins your transactions. `SyncWake` tells open streams that something changed; the memory layer is for one server process.
+It uses your `SqlClient`, so it joins your transactions. `SyncReactivity` tells open streams that something changed. It is Effect's `Reactivity` (`effect/reactivity`), a private instance under rowcast's own tag, so your app's `Reactivity` is untouched; the memory layer is for one server process.
 
 - `PgSyncStorage.layer` runs its migrations, then serves. Its tables are `sync_*`, its migration history `sync_migrations`. `layerPrefixed({ prefix: "rowcast" })` names them `rowcast_*` instead.
 - To migrate in a deploy step with an owner role: `PgSyncStorage.layerMigrations(options)` there, `PgSyncStorage.layerStorage(options)` in the server.
 - It ignores your `SqlClient`'s name transforms.
 - A database error fails with `SyncStorageError`. In `publish` it fails your transaction, so you can retry it. Its `cause` holds the database error on the server; it is not sent to clients.
 
-With several server processes, wake them all through Postgres `LISTEN`/`NOTIFY` instead:
+With several server processes, invalidate across them through Postgres `LISTEN`/`NOTIFY` instead:
 
 ```ts
-import { PgSyncWake } from "@rowcast/core/sql-pg"
+import { PgSyncReactivity } from "@rowcast/core/sql-pg"
 
-const SyncStorageLayer = PgSyncStorage.layer.pipe(Layer.provide(PgSyncWake.layer), Layer.provide(PgClientLayer))
+const SyncStorageLayer = PgSyncStorage.layer.pipe(Layer.provide(PgSyncReactivity.layer), Layer.provide(PgClientLayer))
 ```
 
-- Each process holds one `LISTEN` connection. The layer is ready once it listens, or after 5 seconds without Postgres; it keeps trying, and wakes every open stream when it connects.
+- Each process holds one `LISTEN` connection. The layer is ready once it listens, or after 5 seconds without Postgres; it keeps trying, and invalidates every open stream when it connects.
 - A `NOTIFY` that fails three times is logged and dropped: streams on other servers then show that change with the next change to the same view and audience, or after a reconnect.
-- If that connection drops, it reconnects, then every open stream reads again, since wakes sent meanwhile are lost.
+- If that connection drops, it reconnects, then every open stream reads again, since invalidations sent meanwhile are lost.
+- It sends string, number, bigint and boolean keys to the other servers. Other keys are hashed per process, so they only invalidate on this server.
 
 Run its upkeep in one process:
 
@@ -447,8 +448,8 @@ Built and tested (`packages/rowcast/src`):
 - `AppSync.stream(request)` (step 7): first load in pages, changes after a cursor, removed rows, write confirmations in the frame, watched audiences, refused and dropped audiences. A client that stops reading stops the reads once the buffer is full; a burst of changes during a read causes one more read and loses none; a storage error ends the stream.
 - `SyncStorage`, the storage port, and `PgSyncStorage`, its Postgres adapter: versions assigned after commit, write confirmations, leftovers, retention, versions and finished writes from 10 up in number order. Migrations: the first creates the `sync_*` tables; a prefix and a client with name transforms keep their own tables and columns. A storage error fails `publish` and a write's confirmation with `SyncStorageError`.
 - `SyncMaintenance`: numbers leftover changes and deletes old records on a schedule, and keeps running after a failed run. A cursor older than the deleted versions, or newer than the server's newest version, gets a first load.
-- `SyncWake`, which wakes open streams, with an in-memory layer for one server process.
-- `PgSyncWake.layer` (`@rowcast/core/sql-pg`): `SyncWake` across server processes through Postgres `LISTEN`/`NOTIFY`. Tested against a real Postgres with two `PgClient`s as two servers: a wake reaches the other server, the notifying server's own subscriber gets it once, a key list above the 8000-byte payload limit arrives complete over several notifications, and after its `LISTEN` connection is terminated a server reconnects and wakes every stream. Like the concurrency test, skipped unless `SYNC_TEST_POSTGRES_URL` is set.
+- `SyncReactivity`, Effect's `Reactivity` under rowcast's own tag, which tells open streams to read again, with an in-memory layer for one server process. A stream registers one key per view and audience it reads, one for its client and one for every stream; an invalidation runs only the streams that registered its key.
+- `PgSyncReactivity.layer` (`@rowcast/core/sql-pg`): `SyncReactivity` across server processes through Postgres `LISTEN`/`NOTIFY`. Tested against a real Postgres with two `PgClient`s as two servers: an invalidation reaches the other server, through `invalidate`, `invalidateUnsafe` and `mutation`, the invalidating server's own handler runs once, a key list above the 8000-byte payload limit arrives complete over several notifications, and after its `LISTEN` connection is terminated a server reconnects and invalidates every stream. Like the concurrency test, skipped unless `SYNC_TEST_POSTGRES_URL` is set.
 - `AppSync.rpc`, and `WriteConfirmationMiddleware` for RPC on both sides, tested end to end in process: a write over RPC is confirmed on the same client's stream, and a write that changes nothing is reported as finished.
 - `SyncClient.Service`, with `watch` and `action` (client steps 1 to 3), tested against the server over an in-process RPC client: rows follow writes, an optimistic row shows at once and gives way to the server's row, a failed send removes it, a write that changes nothing removes it, watching an on-demand audience loads it, a refused audience fails the watch, an action's span is the parent of its send and the server handles the write in the same trace, and a client starts and writes without `crypto.randomUUID` (a page served over plain HTTP): its ids come from `getRandomValues`.
 - `SyncRowStore`, the client's row store port, with a memory layer and an IndexedDB layer: a client that starts again shows the stored rows, keeps its client id and asks for changes after its cursor. The IndexedDB layer is tested against `fake-indexeddb`, and in Chromium by the browser examples.
@@ -465,7 +466,7 @@ Not built:
 
 - `refreshOn` (an eager audience changing while a stream is open) and `Audience.Public`.
 - A minimum interval between reads, and shared reads between streams.
-- Wakes through `Reactivity` (`effect/reactivity`): its `query` reruns once when invalidated mid-run, but runs each key's reads in their own fiber, so a stream's readers would read concurrently and out of order, its results queue is unbounded, and a failure ends only that query. The stream coalesces wakes itself instead, over `SyncWake`.
+- Reads through `Reactivity.query`: it reruns once when invalidated mid-run, but runs each key's reads in their own fiber, so a stream's readers would read concurrently and out of order, its results queue is unbounded, and a failure ends only that query. The stream registers its keys with `SyncReactivity` and coalesces the reads itself instead.
 - Access is checked when a stream opens, not again: a user who loses access keeps getting rows until the stream reconnects.
 - On the client: a tab ignoring audiences only other tabs watch, pending writes kept across a reload, stored rows surviving a row schema change (change the database name when a row's schema changes), batching of restarts, and an adapter for plain React.
 - A hidden tab skipping store reads until it is shown, decided against: it saves one IndexedDB read per frame, and to stay correct the skipped frames must be merged per view and audience, dropped on `AudienceDropped`, and applied before the tab takes the stream (its cursor goes into the request).
@@ -485,7 +486,7 @@ pnpm check
 pnpm test
 ```
 
-Two test files need a real Postgres: the concurrency test runs transactions at the same time, and `PgSyncWake` needs `LISTEN`/`NOTIFY`. They are skipped unless `SYNC_TEST_POSTGRES_URL` points at a server where they may create and drop a database:
+Two test files need a real Postgres: the concurrency test runs transactions at the same time, and `PgSyncReactivity` needs `LISTEN`/`NOTIFY`. They are skipped unless `SYNC_TEST_POSTGRES_URL` points at a server where they may create and drop a database:
 
 ```sh
 SYNC_TEST_POSTGRES_URL=postgres://user:password@localhost:5432/postgres pnpm test

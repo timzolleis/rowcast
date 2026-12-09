@@ -6,7 +6,7 @@ import { SqlClient } from "effect/sql"
 import { CurrentClientWrite } from "../src/current-client-write.ts"
 import { PgSyncStorage } from "../src/server/pg-sync-storage.ts"
 import type { SyncStorage } from "../src/server/sync-storage.ts"
-import { SyncWake } from "../src/server/sync-wake.ts"
+import { SyncReactivity } from "../src/server/sync-reactivity.ts"
 import type { SyncMessage, SyncRequest } from "../src/sync-message.ts"
 import { WriteConfirmationMiddleware } from "../src/write-confirmation-middleware.ts"
 import {
@@ -61,7 +61,7 @@ const AppRpcsLayer = AppRpcs.toLayer(
   }),
 )
 
-const appRpcsLayerFromStorage = (storageLayer: Layer.Layer<SyncStorage, never, SqlClient.SqlClient | SyncWake>) =>
+const appRpcsLayerFromStorage = (storageLayer: Layer.Layer<SyncStorage, never, SqlClient.SqlClient | SyncReactivity>) =>
   AppRpcsLayer.pipe(
     Layer.provideMerge(
       Layer.mergeAll(
@@ -75,7 +75,7 @@ const appRpcsLayerFromStorage = (storageLayer: Layer.Layer<SyncStorage, never, S
       ),
     ),
     Layer.provideMerge(storageLayer),
-    Layer.provideMerge(Layer.mergeAll(PgliteClient.layer(), SyncWake.layerMemory, AppStore.layer)),
+    Layer.provideMerge(Layer.mergeAll(PgliteClient.layer(), SyncReactivity.layerMemory, AppStore.layer)),
   )
 
 const TestLayer = appRpcsLayerFromStorage(PgSyncStorage.layer)
