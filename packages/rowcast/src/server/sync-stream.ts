@@ -1,7 +1,7 @@
 import { Effect, HashMap, Option, Queue, Ref, Stream } from "effect"
 import type { Cause } from "effect"
 import { RowSelection } from "../row-selection.ts"
-import { AudienceDropped, AudienceRefused, RowsFrame, WritesFinished } from "../sync-message.ts"
+import { AudienceDropped, AudienceRefused, RowsFrame, MutationsApplied } from "../sync-message.ts"
 import type { SyncedRow, SyncMessage, SyncRequest } from "../sync-message.ts"
 import { firstSyncVersion } from "../sync-version.ts"
 import type { SyncVersion } from "../sync-version.ts"
@@ -88,7 +88,7 @@ export const openSyncStream = (input: {
           readonly resets: boolean
           readonly changed: ReadonlyArray<SyncedRow>
           readonly removedIds: ReadonlyArray<string>
-          readonly confirmedWriteIds: ReadonlyArray<string>
+          readonly settledMutationIds: ReadonlyArray<string>
         }) =>
           Queue.offer(
             messages,
@@ -99,7 +99,7 @@ export const openSyncStream = (input: {
               resets: frame.resets,
               changed: frame.changed,
               removedIds: frame.removedIds,
-              confirmedWriteIds: frame.confirmedWriteIds,
+              settledMutationIds: frame.settledMutationIds,
             }),
           )
 
@@ -122,7 +122,7 @@ export const openSyncStream = (input: {
             const syncedRows = yield* reader.listRows(RowSelection.RowsWithIds({ ids: changedIds }))
             const listedIds = new Set(syncedRows.map(({ id }) => id))
 
-            const confirmedWriteIds = yield* syncStorage.listConfirmedWriteIds({
+            const settledMutationIds = yield* syncStorage.listConfirmedWriteIds({
               ...readerViewAudience(reader),
               clientId: request.clientId,
               cursor,
@@ -135,7 +135,7 @@ export const openSyncStream = (input: {
               resets: false,
               changed: syncedRows,
               removedIds: changedIds.filter((changedId) => !listedIds.has(changedId)),
-              confirmedWriteIds,
+              settledMutationIds,
             })
 
             yield* setCursor(reader, newestRowVersion.version)
@@ -154,7 +154,7 @@ export const openSyncStream = (input: {
             const lastRow = syncedRows.at(-1)
             const isLastPage = lastRow === undefined || syncedRows.length < pageSize
 
-            const confirmedWriteIds = isLastPage
+            const settledMutationIds = isLastPage
               ? yield* syncStorage.listConfirmedWriteIds({
                   ...readerViewAudience(reader),
                   clientId: request.clientId,
@@ -169,7 +169,7 @@ export const openSyncStream = (input: {
               resets: Option.isNone(lastId),
               changed: syncedRows,
               removedIds: [],
-              confirmedWriteIds,
+              settledMutationIds,
             })
 
             if (isLastPage) return
@@ -225,7 +225,7 @@ export const openSyncStream = (input: {
 
           if (newlyFinished.finishedWrites.length === 0) return
 
-          yield* Queue.offer(messages, WritesFinished.make({ writes: newlyFinished.finishedWrites }))
+          yield* Queue.offer(messages, MutationsApplied.make({ mutations: newlyFinished.finishedWrites }))
         })
 
         const sendPendingReads = Effect.gen(function* () {
@@ -243,7 +243,7 @@ export const openSyncStream = (input: {
 
         const finishedWrites = yield* syncStorage.listFinishedWrites({
           clientId: request.clientId,
-          mutationIds: request.unconfirmedWriteIds,
+          mutationIds: request.unsettledMutationIds,
         })
 
         yield* Queue.offerAll(messages, [
@@ -251,7 +251,7 @@ export const openSyncStream = (input: {
           ...droppedCursors.map(({ viewName, audienceKey }): SyncMessage =>
             AudienceDropped.make({ viewName, audienceKey }),
           ),
-          ...(finishedWrites.length === 0 ? [] : [WritesFinished.make({ writes: finishedWrites })]),
+          ...(finishedWrites.length === 0 ? [] : [MutationsApplied.make({ mutations: finishedWrites })]),
         ])
 
         yield* Effect.forEach(readers, sendChangesAfterRequestCursor, { discard: true })

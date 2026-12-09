@@ -45,7 +45,7 @@ export {
   RowsFrame,
   SyncMessage,
   SyncRequest,
-  WritesFinished,
+  MutationsApplied,
 } from "./sync-message.ts"
 
 export { SyncVersion } from "./sync-version.ts"

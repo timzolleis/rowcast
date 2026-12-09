@@ -9,7 +9,7 @@ export const FrameStored = Schema.TaggedStruct("FrameStored", {
   resets: Schema.Boolean,
   changedIds: Schema.Array(Schema.String),
   removedIds: Schema.Array(Schema.String),
-  confirmedWriteIds: Schema.Array(Schema.String),
+  settledMutationIds: Schema.Array(Schema.String),
 })
 
 export const MessageRelayed = Schema.TaggedStruct("MessageRelayed", { message: SyncMessage })
@@ -17,7 +17,7 @@ export const MessageRelayed = Schema.TaggedStruct("MessageRelayed", { message: S
 export const TabStateChanged = Schema.TaggedStruct("TabStateChanged", {
   tabId: Schema.String,
   watchedAudienceKeys: Schema.Array(Schema.String),
-  unconfirmedWriteIds: Schema.Array(Schema.String),
+  unsettledMutationIds: Schema.Array(Schema.String),
 })
 
 export const LeaderStarted = Schema.TaggedStruct("LeaderStarted", {})

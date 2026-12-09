@@ -25,7 +25,7 @@ const emptyRequest: SyncRequest = {
   clientId: "client_1",
   cursors: [],
   watchedAudienceKeys: [],
-  unconfirmedWriteIds: [],
+  unsettledMutationIds: [],
 }
 
 const reset = Effect.gen(function* () {
@@ -171,7 +171,7 @@ layer(TestLayer)("SyncServer.getSyncStream", (it) => {
             { id: "note_2", row: { noteId: "note_2", title: "Two" } },
           ],
           removedIds: [],
-          confirmedWriteIds: [],
+          settledMutationIds: [],
         },
         {
           viewName: "Notes",
@@ -180,7 +180,7 @@ layer(TestLayer)("SyncServer.getSyncStream", (it) => {
           resets: false,
           changed: [{ id: "note_3", row: { noteId: "note_3", title: "Three" } }],
           removedIds: [],
-          confirmedWriteIds: [],
+          settledMutationIds: [],
         },
       ])
     }),
@@ -212,7 +212,7 @@ layer(TestLayer)("SyncServer.getSyncStream", (it) => {
           resets: false,
           changed: [{ id: "note_2", row: { noteId: "note_2", title: "Two, edited" } }],
           removedIds: ["note_1"],
-          confirmedWriteIds: [],
+          settledMutationIds: [],
         },
       ])
     }),
@@ -252,7 +252,7 @@ layer(TestLayer)("SyncServer.getSyncStream", (it) => {
       )
 
       expect(yield* firstMessages({ ...emptyRequest, cursors: [notesCursor(1)] }, 1)).toMatchObject([
-        { cursor: 2, confirmedWriteIds: ["write_1"] },
+        { cursor: 2, settledMutationIds: ["write_1"] },
       ])
     }),
   )
@@ -312,13 +312,13 @@ layer(TestLayer)("SyncServer.getSyncStream", (it) => {
       yield* syncStorage.recordFinishedWrite({ clientId: "client_1", mutationId: "write_2" })
 
       const messages = yield* firstMessages(
-        { ...emptyRequest, unconfirmedWriteIds: ["write_1", "write_2", "write_3"] },
+        { ...emptyRequest, unsettledMutationIds: ["write_1", "write_2", "write_3"] },
         1,
       )
 
       expect(messages).toMatchObject([
         {
-          writes: [
+          mutations: [
             { mutationId: "write_1", changedViewAudiences: [{ viewName: "Notes", audienceKey: "Organization:org_1" }] },
             { mutationId: "write_2", changedViewAudiences: [] },
           ],

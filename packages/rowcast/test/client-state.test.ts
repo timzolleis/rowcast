@@ -2,7 +2,7 @@ import { expect, it } from "@effect/vitest"
 import { HashMap, Option } from "effect"
 import { emptyClientState, viewAudiencePair, requestForState, stateAfterMessage } from "../src/client/client-state.ts"
 import type { ClientState, ClientView } from "../src/client/client-state.ts"
-import { RowsFrame, SyncedRow, WritesFinished } from "../src/sync-message.ts"
+import { RowsFrame, SyncedRow, MutationsApplied } from "../src/sync-message.ts"
 import { SyncVersion } from "../src/sync-version.ts"
 
 const views: ReadonlyArray<ClientView> = [
@@ -38,11 +38,13 @@ const watchedBatchFrame = RowsFrame.make({
   resets: false,
   changed: [SyncedRow.make({ id: "document_1", row: { documentId: "document_1", text: "Moved" } })],
   removedIds: [],
-  confirmedWriteIds: ["write_1"],
+  settledMutationIds: ["write_1"],
 })
 
-const writeFinishedInBothBatches = WritesFinished.make({
-  writes: [{ mutationId: "write_1", changedViewAudiences: [documentsInBatch("stored"), documentsInBatch("watched")] }],
+const writeFinishedInBothBatches = MutationsApplied.make({
+  mutations: [
+    { mutationId: "write_1", changedViewAudiences: [documentsInBatch("stored"), documentsInBatch("watched")] },
+  ],
 })
 
 it("a write settles without a frame for a stored audience nobody watches", () => {
@@ -74,5 +76,5 @@ it("the request sends cursors only for audiences that are eager or watched", () 
   })
 
   expect(request.cursors).toEqual([{ ...documentsInBatch("watched"), cursor: 7 }])
-  expect(request.unconfirmedWriteIds).toEqual(["write_1"])
+  expect(request.unsettledMutationIds).toEqual(["write_1"])
 })

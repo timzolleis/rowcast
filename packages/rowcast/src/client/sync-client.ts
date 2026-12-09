@@ -189,7 +189,7 @@ const openSyncClient = (input: {
             Ref.update(connectedKeysRef, (connectedKeys) =>
               connectedKeys.filter((connectedKey) => connectedKey !== audienceRefused.audienceKey),
             ),
-          WritesFinished: () => Effect.void,
+          MutationsApplied: () => Effect.void,
         })
 
         yield* SubscriptionRef.update(stateRef, (state) => stateAfterMessage({ state, message, views }))
@@ -206,7 +206,7 @@ const openSyncClient = (input: {
                   resets: rowsFrame.resets,
                   changedIds: rowsFrame.changed.map(({ id }) => id),
                   removedIds: rowsFrame.removedIds,
-                  confirmedWriteIds: rowsFrame.confirmedWriteIds,
+                  settledMutationIds: rowsFrame.settledMutationIds,
                 }),
             },
             (relayedMessage): TabMessage => MessageRelayed.make({ message: relayedMessage }),
@@ -247,7 +247,7 @@ const openSyncClient = (input: {
               resets: frameStored.resets,
               changed: storedRows,
               removedIds: frameStored.removedIds,
-              confirmedWriteIds: frameStored.confirmedWriteIds,
+              settledMutationIds: frameStored.settledMutationIds,
             })
 
             yield* SubscriptionRef.update(stateRef, (state) => stateAfterMessage({ state, message, views }))
@@ -272,7 +272,7 @@ const openSyncClient = (input: {
               ),
               otherTabStates: new Map(state.otherTabStates).set(tabStateChanged.tabId, {
                 watchedAudienceKeys: tabStateChanged.watchedAudienceKeys,
-                unconfirmedWriteIds: tabStateChanged.unconfirmedWriteIds,
+                unsettledMutationIds: tabStateChanged.unsettledMutationIds,
               }),
             }))
 

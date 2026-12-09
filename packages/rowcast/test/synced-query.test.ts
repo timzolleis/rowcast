@@ -79,7 +79,7 @@ const notesFrame = (frame: {
     resets: frame.resets,
     changed: frame.notes.map((note) => ({ id: note.noteId, row: note })),
     removedIds: [],
-    confirmedWriteIds: [],
+    settledMutationIds: [],
   })
 
 const getNotesTitled = (...expectedTitles: ReadonlyArray<string>) =>

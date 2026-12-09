@@ -93,7 +93,7 @@ layer(TestLayer)("SyncServer publishing", (it) => {
         .handleEvent(NoteWrittenEvent.make({ organizationId: "org_1", noteId: "note_7" }))
         .pipe(Effect.provideService(CurrentMutation, Option.some({ clientId: "client_1", mutationId: "write_1" })))
 
-      const confirmedWriteIds = yield* syncStorage.listConfirmedWriteIds({
+      const settledMutationIds = yield* syncStorage.listConfirmedWriteIds({
         view: Notes,
         audience: organizationOne,
         clientId: "client_1",
@@ -101,7 +101,7 @@ layer(TestLayer)("SyncServer publishing", (it) => {
         frameCursor: SyncVersion.make(1),
       })
 
-      expect(confirmedWriteIds).toEqual(["write_1"])
+      expect(settledMutationIds).toEqual(["write_1"])
     }),
   )
 

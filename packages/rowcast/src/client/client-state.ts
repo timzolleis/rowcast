@@ -25,7 +25,7 @@ export type PendingWrite = {
 
 export const TabState = Schema.Struct({
   watchedAudienceKeys: Schema.Array(Schema.String),
-  unconfirmedWriteIds: Schema.Array(Schema.String),
+  unsettledMutationIds: Schema.Array(Schema.String),
 })
 
 export type TabState = typeof TabState.Type
@@ -133,7 +133,7 @@ export const stateAfterMessage = (input: {
                 : confirmedRows.cursor,
         }),
         pendingWrites: state.pendingWrites.map((pendingWrite) =>
-          rowsFrame.confirmedWriteIds.includes(pendingWrite.mutationId)
+          rowsFrame.settledMutationIds.includes(pendingWrite.mutationId)
             ? { ...pendingWrite, confirmedPairKeys: [...pendingWrite.confirmedPairKeys, framePairKey] }
             : pendingWrite,
         ),
@@ -147,10 +147,12 @@ export const stateAfterMessage = (input: {
       ...state,
       refusedAudienceKeys: [...state.refusedAudienceKeys, audienceRefused.audienceKey],
     }),
-    WritesFinished: (writesFinished) => ({
+    MutationsApplied: (mutationsApplied) => ({
       ...state,
       pendingWrites: state.pendingWrites.map((pendingWrite) => {
-        const finishedWrite = writesFinished.writes.find(({ mutationId }) => mutationId === pendingWrite.mutationId)
+        const finishedWrite = mutationsApplied.mutations.find(
+          ({ mutationId }) => mutationId === pendingWrite.mutationId,
+        )
 
         return finishedWrite === undefined
           ? pendingWrite
@@ -167,7 +169,7 @@ export const stateAfterMessage = (input: {
 
 export const ownTabState = (state: ClientState): TabState => ({
   watchedAudienceKeys: state.watchedAudienceKeys.toSorted(),
-  unconfirmedWriteIds: state.pendingWrites
+  unsettledMutationIds: state.pendingWrites
     .filter((pendingWrite) => Option.isNone(pendingWrite.touchedPairKeys))
     .map((pendingWrite) => pendingWrite.mutationId),
 })
@@ -191,9 +193,9 @@ export const requestForState = (input: {
   return {
     clientId: input.clientId,
     watchedAudienceKeys,
-    unconfirmedWriteIds: [
-      ...ownTabState(state).unconfirmedWriteIds,
-      ...[...state.otherTabStates.values()].flatMap((tabState) => tabState.unconfirmedWriteIds),
+    unsettledMutationIds: [
+      ...ownTabState(state).unsettledMutationIds,
+      ...[...state.otherTabStates.values()].flatMap((tabState) => tabState.unsettledMutationIds),
     ],
     cursors: HashMap.toEntries(state.confirmedRowsPerPairKey).flatMap(([pair, confirmedRows]) =>
       Option.match(confirmedRows.cursor, {

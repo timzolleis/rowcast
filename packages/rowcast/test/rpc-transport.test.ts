@@ -76,7 +76,7 @@ const appRpcsLayerFromStorage = (storageLayer: Layer.Layer<SyncStorage, never, S
 
 const TestLayer = appRpcsLayerFromStorage(PgSyncStorage.layer)
 
-const request: SyncRequest = { clientId: "client_1", cursors: [], watchedAudienceKeys: [], unconfirmedWriteIds: [] }
+const request: SyncRequest = { clientId: "client_1", cursors: [], watchedAudienceKeys: [], unsettledMutationIds: [] }
 
 const reset = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
@@ -113,13 +113,13 @@ layer(TestLayer)("Rowcast over Effect RPC", (it) => {
         expect.objectContaining({
           viewName: "Notes",
           changed: [{ id: "note_1", row: { noteId: "note_1", title: "Renamed" } }],
-          confirmedWriteIds: ["write_1"],
+          settledMutationIds: ["write_1"],
         }),
       )
 
       expect(messagesAfterWrite).toContainEqual(
         expect.objectContaining({
-          writes: [
+          mutations: [
             { mutationId: "write_1", changedViewAudiences: [{ viewName: "Notes", audienceKey: "Organization:org_1" }] },
           ],
         }),
@@ -142,7 +142,7 @@ layer(TestLayer)("Rowcast over Effect RPC", (it) => {
       yield* rpcClient.TouchNothing().pipe(asClientMutation("write_2"))
 
       expect(yield* Queue.take(messages)).toMatchObject({
-        writes: [{ mutationId: "write_2", changedViewAudiences: [] }],
+        mutations: [{ mutationId: "write_2", changedViewAudiences: [] }],
       })
     }).pipe(Effect.scoped),
   )
