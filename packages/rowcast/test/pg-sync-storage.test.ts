@@ -6,7 +6,7 @@ import { TestClock } from "effect/testing"
 import { PgSyncStorage } from "../src/server/pg-sync-storage.ts"
 import { SyncStorage } from "../src/server/sync-storage.ts"
 import { SyncReactivity } from "../src/server/sync-reactivity.ts"
-import type { ClientWrite } from "../src/server/sync-storage.ts"
+import type { ClientMutation } from "../src/server/sync-storage.ts"
 import { firstSyncVersion, SyncVersion } from "../src/sync-version.ts"
 
 class WriteRolledBack extends Data.TaggedError("WriteRolledBack")<{}> {}
@@ -32,7 +32,7 @@ const recordNoteChanges = (input: { readonly ids: ReadonlyArray<string>; readonl
 
     yield* syncStorage.recordChanges({
       changes: [{ ...notesForOrganizationOne, ids: input.ids }],
-      clientWrite: Option.map(input.writeId, (writeId): ClientWrite => ({ clientId, writeId })),
+      clientMutation: Option.map(input.writeId, (writeId): ClientMutation => ({ clientId, writeId })),
     })
   })
 
@@ -112,7 +112,7 @@ layer(TestLayer)("PgSyncStorage", (it) => {
           { ...notesForOrganizationOne, ids: ["note_1"] },
           { ...membersForOrganizationOne, ids: ["member_1", "member_2"] },
         ],
-        clientWrite: Option.none(),
+        clientMutation: Option.none(),
       })
 
       expect(yield* syncStorage.getLatestVersion(notesForOrganizationOne)).toBe(1)
@@ -232,7 +232,7 @@ layer(TestLayer)("PgSyncStorage", (it) => {
 
       yield* syncStorage.recordChanges({
         changes: [{ ...notesForOrganizationOne, ids: ["note_1"] }],
-        clientWrite: Option.some({ clientId: "client_2", writeId: "write_9" }),
+        clientMutation: Option.some({ clientId: "client_2", writeId: "write_9" }),
       })
 
       expect(yield* listConfirmedNoteWriteIds({ cursor: 0, frameCursor: 1 })).toEqual([])
@@ -343,7 +343,7 @@ it.effect("with a prefix and a client that transforms names, storage keeps its o
 
     yield* syncStorage.recordChanges({
       changes: [{ ...notesForOrganizationOne, ids: ["note_1"] }],
-      clientWrite: Option.none(),
+      clientMutation: Option.none(),
     })
 
     const tables = yield* sql<{ readonly table_name: string }>`

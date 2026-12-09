@@ -305,9 +305,9 @@ const makeStorage = (options?: PgSyncStorageOptions) =>
       }).pipe(SyncStorageError.refail)
 
     return SyncStorage.of({
-      recordChanges: Effect.fn("PgSyncStorage.recordChanges")(function* ({ changes, clientWrite }) {
-        const clientId = Option.getOrNull(Option.map(clientWrite, (write) => write.clientId))
-        const writeId = Option.getOrNull(Option.map(clientWrite, (write) => write.writeId))
+      recordChanges: Effect.fn("PgSyncStorage.recordChanges")(function* ({ changes, clientMutation }) {
+        const clientId = Option.getOrNull(Option.map(clientMutation, (write) => write.clientId))
+        const writeId = Option.getOrNull(Option.map(clientMutation, (write) => write.writeId))
 
         const records: ReadonlyArray<PendingChangeRecord> = changes.flatMap((change) =>
           pendingChangeRecords({ change, clientId, writeId }),
@@ -379,22 +379,22 @@ const makeStorage = (options?: PgSyncStorageOptions) =>
 
         return confirmedWrites.map(({ writeId }) => writeId)
       }),
-      recordFinishedWrite: Effect.fn("PgSyncStorage.recordFinishedWrite")(function* (clientWrite) {
+      recordFinishedWrite: Effect.fn("PgSyncStorage.recordFinishedWrite")(function* (clientMutation) {
         const finishedAt = DateTime.toDateUtc(yield* DateTime.now)
 
         yield* sql
           .withTransaction(
             Effect.andThen(
-              sql`select pg_advisory_xact_lock(hashtext(${clientWrite.clientId}))`,
+              sql`select pg_advisory_xact_lock(hashtext(${clientMutation.clientId}))`,
               sql`
                 insert into ${finishedWritesTable} (client_id, write_id, finished_at)
-                values (${clientWrite.clientId}, ${clientWrite.writeId}, ${finishedAt})
+                values (${clientMutation.clientId}, ${clientMutation.writeId}, ${finishedAt})
                 on conflict do nothing`,
             ),
           )
           .pipe(SyncStorageError.refail)
 
-        yield* sql.afterCommit(syncReactivity.invalidate([clientSyncKey(clientWrite.clientId)]))
+        yield* sql.afterCommit(syncReactivity.invalidate([clientSyncKey(clientMutation.clientId)]))
       }),
       listFinishedWrites: Effect.fn("PgSyncStorage.listFinishedWrites")(finishedWritesWithIds),
       getFinishedWriteSequence: Effect.fn("PgSyncStorage.getFinishedWriteSequence")(function* (clientId) {

@@ -11,7 +11,7 @@ export type ViewChange = ViewAudience & { readonly ids: ReadonlyArray<string> }
 
 export type RowVersion = { readonly rowId: string; readonly version: SyncVersion }
 
-export type ClientWrite = { readonly clientId: string; readonly writeId: string }
+export type ClientMutation = { readonly clientId: string; readonly writeId: string }
 
 export type FinishedWrite = {
   readonly writeId: string
@@ -40,7 +40,7 @@ export class SyncStorage extends Context.Service<
   {
     recordChanges(input: {
       readonly changes: ReadonlyArray<ViewChange>
-      readonly clientWrite: Option.Option<ClientWrite>
+      readonly clientMutation: Option.Option<ClientMutation>
     }): Effect.Effect<void, SyncStorageError>
     numberLeftoverChanges: Effect.Effect<void, SyncStorageError>
     listRowVersionsAfter(
@@ -55,7 +55,7 @@ export class SyncStorage extends Context.Service<
         readonly frameCursor: SyncVersion
       },
     ): Effect.Effect<ReadonlyArray<string>, SyncStorageError>
-    recordFinishedWrite(clientWrite: ClientWrite): Effect.Effect<void, SyncStorageError>
+    recordFinishedWrite(clientMutation: ClientMutation): Effect.Effect<void, SyncStorageError>
     listFinishedWrites(input: {
       readonly clientId: string
       readonly writeIds: ReadonlyArray<string>

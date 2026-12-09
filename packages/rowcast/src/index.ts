@@ -17,7 +17,7 @@ export { SyncLeader } from "./client/sync-leader.ts"
 
 export { SyncRowStore } from "./client/sync-row-store.ts"
 
-export { CurrentClientWrite } from "./current-client-write.ts"
+export { CurrentMutation } from "./current-mutation.ts"
 
 export { RowSelection } from "./row-selection.ts"
 

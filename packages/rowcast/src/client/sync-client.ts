@@ -22,7 +22,7 @@ import type { HttpApi, HttpApiEndpoint, HttpApiGroup } from "effect/http-api"
 import { RpcClient } from "effect/rpc"
 import type { Rpc, RpcClientError, RpcGroup } from "effect/rpc"
 import type { AnyAudienceClass, AudienceClassValue } from "../audience.ts"
-import { CurrentClientWrite } from "../current-client-write.ts"
+import { CurrentMutation } from "../current-mutation.ts"
 import { RowsFrame, SyncMessage } from "../sync-message.ts"
 import type { SyncRequest } from "../sync-message.ts"
 import type { SyncedView } from "../synced-view.ts"
@@ -527,7 +527,7 @@ const openSyncClient = (input: {
           }))
 
           return yield* definition.send(actionInput).pipe(
-            Effect.provideService(CurrentClientWrite, Option.some({ clientId, writeId })),
+            Effect.provideService(CurrentMutation, Option.some({ clientId, writeId })),
             Effect.onError(() =>
               SubscriptionRef.update(stateRef, (state) => ({
                 ...state,

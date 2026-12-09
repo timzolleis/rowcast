@@ -2,7 +2,7 @@ import { PgliteClient } from "@effect/sql-pglite"
 import { expect, it, layer } from "@effect/vitest"
 import { Effect, Layer, Option, Schema } from "effect"
 import { SqlClient } from "effect/sql"
-import { CurrentClientWrite } from "../src/current-client-write.ts"
+import { CurrentMutation } from "../src/current-mutation.ts"
 import { PgSyncStorage } from "../src/server/pg-sync-storage.ts"
 import { SyncStorage, SyncStorageError } from "../src/server/sync-storage.ts"
 import { SyncReactivity } from "../src/server/sync-reactivity.ts"
@@ -91,7 +91,7 @@ layer(TestLayer)("SyncServer publishing", (it) => {
 
       yield* syncServer
         .handleEvent(NoteWrittenEvent.make({ organizationId: "org_1", noteId: "note_7" }))
-        .pipe(Effect.provideService(CurrentClientWrite, Option.some({ clientId: "client_1", writeId: "write_1" })))
+        .pipe(Effect.provideService(CurrentMutation, Option.some({ clientId: "client_1", writeId: "write_1" })))
 
       const confirmedWriteIds = yield* syncStorage.listConfirmedWriteIds({
         view: Notes,

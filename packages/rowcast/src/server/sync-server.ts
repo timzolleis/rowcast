@@ -1,7 +1,7 @@
 import { Context, Effect, Layer } from "effect"
 import type { Stream } from "effect"
 import type { TaggedEvent } from "../audience.ts"
-import { CurrentClientWrite } from "../current-client-write.ts"
+import { CurrentMutation } from "../current-mutation.ts"
 import type { RegisteredView, RowcastOptions } from "../rowcast.ts"
 import type { SyncMessage, SyncRequest } from "../sync-message.ts"
 import type { ViewChange } from "../synced-view.ts"
@@ -42,9 +42,9 @@ const Service =
         const publishViewChanges = Effect.fn("SyncServer.publishViewChanges")(function* (
           changes: ReadonlyArray<ViewChange>,
         ) {
-          const clientWrite = yield* CurrentClientWrite
+          const clientMutation = yield* CurrentMutation
 
-          yield* syncStorage.recordChanges({ changes, clientWrite })
+          yield* syncStorage.recordChanges({ changes, clientMutation })
         })
 
         return serverService.of({

@@ -3,7 +3,7 @@ import { expect, layer } from "@effect/vitest"
 import { Array, Deferred, Duration, Effect, Exit, Layer, Option, Queue, Ref, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { SqlClient } from "effect/sql"
-import { CurrentClientWrite } from "../src/current-client-write.ts"
+import { CurrentMutation } from "../src/current-mutation.ts"
 import { RowSelection } from "../src/row-selection.ts"
 import { PgSyncStorage } from "../src/server/pg-sync-storage.ts"
 import { SyncStorage, SyncStorageError } from "../src/server/sync-storage.ts"
@@ -248,7 +248,7 @@ layer(TestLayer)("SyncServer.getSyncStream", (it) => {
       yield* writeNote({ noteId: "note_1", title: "One" })
 
       yield* writeNote({ noteId: "note_1", title: "One, renamed" }).pipe(
-        Effect.provideService(CurrentClientWrite, Option.some({ clientId: "client_1", writeId: "write_1" })),
+        Effect.provideService(CurrentMutation, Option.some({ clientId: "client_1", writeId: "write_1" })),
       )
 
       expect(yield* firstMessages({ ...emptyRequest, cursors: [notesCursor(1)] }, 1)).toMatchObject([
@@ -305,7 +305,7 @@ layer(TestLayer)("SyncServer.getSyncStream", (it) => {
       const syncStorage = yield* SyncStorage
 
       yield* writeNote({ noteId: "note_1", title: "One" }).pipe(
-        Effect.provideService(CurrentClientWrite, Option.some({ clientId: "client_1", writeId: "write_1" })),
+        Effect.provideService(CurrentMutation, Option.some({ clientId: "client_1", writeId: "write_1" })),
       )
 
       yield* syncStorage.recordFinishedWrite({ clientId: "client_1", writeId: "write_1" })
@@ -459,7 +459,7 @@ layer(TestLayer)("SyncServer.getSyncStream", (it) => {
       const recordNoteChange = (noteId: string) =>
         syncStorage.recordChanges({
           changes: [{ view: { name: "Notes" }, audience: { key: "Organization:org_1" }, ids: [noteId] }],
-          clientWrite: Option.none(),
+          clientMutation: Option.none(),
         })
 
       const takeChangedIdsUntil = (

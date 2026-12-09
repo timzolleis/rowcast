@@ -3,7 +3,7 @@ import { expect, it, layer } from "@effect/vitest"
 import { Effect, Layer, Option, Queue, Ref, Schema, Stream } from "effect"
 import { Rpc, RpcGroup, RpcMiddleware, RpcTest } from "effect/rpc"
 import { SqlClient } from "effect/sql"
-import { CurrentClientWrite } from "../src/current-client-write.ts"
+import { CurrentMutation } from "../src/current-mutation.ts"
 import { PgSyncStorage } from "../src/server/pg-sync-storage.ts"
 import type { SyncStorage } from "../src/server/sync-storage.ts"
 import { SyncReactivity } from "../src/server/sync-reactivity.ts"
@@ -88,8 +88,8 @@ const reset = Effect.gen(function* () {
   yield* Ref.set(appStore.notes, [])
 })
 
-const asClientWrite = (writeId: string) =>
-  Effect.provideService(CurrentClientWrite, Option.some({ clientId: "client_1", writeId }))
+const asClientMutation = (writeId: string) =>
+  Effect.provideService(CurrentMutation, Option.some({ clientId: "client_1", writeId }))
 
 layer(TestLayer)("Rowcast over Effect RPC", (it) => {
   it.effect("a write made over RPC is confirmed on the same client's stream", () =>
@@ -105,7 +105,7 @@ layer(TestLayer)("Rowcast over Effect RPC", (it) => {
 
       expect(yield* Queue.take(messages)).toMatchObject({ viewName: "Notes", resets: true, changed: [] })
 
-      yield* rpcClient.RenameNote({ noteId: "note_1", title: "Renamed" }).pipe(asClientWrite("write_1"))
+      yield* rpcClient.RenameNote({ noteId: "note_1", title: "Renamed" }).pipe(asClientMutation("write_1"))
 
       const messagesAfterWrite = [yield* Queue.take(messages), yield* Queue.take(messages)]
 
@@ -139,7 +139,7 @@ layer(TestLayer)("Rowcast over Effect RPC", (it) => {
       )
 
       yield* Queue.take(messages)
-      yield* rpcClient.TouchNothing().pipe(asClientWrite("write_2"))
+      yield* rpcClient.TouchNothing().pipe(asClientMutation("write_2"))
 
       expect(yield* Queue.take(messages)).toMatchObject({
         writes: [{ writeId: "write_2", changedViewAudiences: [] }],
@@ -167,7 +167,7 @@ layer(TestLayer)("Rowcast over Effect RPC", (it) => {
 it.effect("a write whose finish cannot be recorded fails on the client with SyncStorageError", () =>
   Effect.gen(function* () {
     const rpcClient = yield* RpcTest.makeClient(AppRpcs)
-    const writeError = yield* rpcClient.TouchNothing().pipe(asClientWrite("write_3"), Effect.flip)
+    const writeError = yield* rpcClient.TouchNothing().pipe(asClientMutation("write_3"), Effect.flip)
 
     expect(writeError._tag).toBe("SyncStorageError")
   }).pipe(

@@ -69,7 +69,7 @@ const writeNote = (writeIndex: number) =>
 
           yield* syncStorage.recordChanges({
             changes: [{ ...notesForOrganizationOne, ids: [noteId] }],
-            clientWrite: Option.none(),
+            clientMutation: Option.none(),
           })
 
           yield* sql`select pg_sleep(${((writeIndex * 13) % 25) / 1000})`

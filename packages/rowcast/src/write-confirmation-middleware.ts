@@ -2,14 +2,14 @@ import { Effect, Layer, Option } from "effect"
 import { Headers, HttpClientRequest, HttpServerRequest } from "effect/http"
 import { HttpApiMiddleware } from "effect/http-api"
 import { RpcMiddleware } from "effect/rpc"
-import { CurrentClientWrite } from "./current-client-write.ts"
+import { CurrentMutation } from "./current-mutation.ts"
 import { SyncStorage, SyncStorageError } from "./server/sync-storage.ts"
-import type { ClientWrite } from "./server/sync-storage.ts"
+import type { ClientMutation } from "./server/sync-storage.ts"
 
 const clientIdHeader = "x-rowcast-client-id"
 const writeIdHeader = "x-rowcast-write-id"
 
-const clientWriteInHeaders = (headers: Headers.Headers): Option.Option<ClientWrite> =>
+const clientMutationInHeaders = (headers: Headers.Headers): Option.Option<ClientMutation> =>
   Option.all({ clientId: Headers.get(headers, clientIdHeader), writeId: Headers.get(headers, writeIdHeader) })
 
 export class WriteConfirmationRpc extends RpcMiddleware.Service<WriteConfirmationRpc>()(
@@ -34,12 +34,12 @@ const layerRpc = Layer.effect(
     const syncStorage = yield* SyncStorage
 
     return WriteConfirmationRpc.of((handler, { headers }) =>
-      Option.match(clientWriteInHeaders(headers), {
+      Option.match(clientMutationInHeaders(headers), {
         onNone: () => handler,
-        onSome: (clientWrite) =>
+        onSome: (clientMutation) =>
           handler.pipe(
-            Effect.provideService(CurrentClientWrite, Option.some(clientWrite)),
-            Effect.tap(() => syncStorage.recordFinishedWrite(clientWrite)),
+            Effect.provideService(CurrentMutation, Option.some(clientMutation)),
+            Effect.tap(() => syncStorage.recordFinishedWrite(clientMutation)),
           ),
       }),
     )
@@ -47,8 +47,8 @@ const layerRpc = Layer.effect(
 )
 
 export const layerRpcClient = RpcMiddleware.layerClient(WriteConfirmationRpc, ({ request, next }) =>
-  Effect.flatMap(Effect.service(CurrentClientWrite), (currentClientWrite) =>
-    Option.match(currentClientWrite, {
+  Effect.flatMap(Effect.service(CurrentMutation), (currentMutation) =>
+    Option.match(currentMutation, {
       onNone: () => next(request),
       onSome: ({ clientId, writeId }) =>
         next({
@@ -66,12 +66,12 @@ const layerHttpApi = Layer.effect(
 
     return WriteConfirmationHttpApi.of((handler) =>
       Effect.flatMap(Effect.service(HttpServerRequest.HttpServerRequest), (request) =>
-        Option.match(clientWriteInHeaders(request.headers), {
+        Option.match(clientMutationInHeaders(request.headers), {
           onNone: () => handler,
-          onSome: (clientWrite) =>
+          onSome: (clientMutation) =>
             handler.pipe(
-              Effect.provideService(CurrentClientWrite, Option.some(clientWrite)),
-              Effect.tap(() => syncStorage.recordFinishedWrite(clientWrite)),
+              Effect.provideService(CurrentMutation, Option.some(clientMutation)),
+              Effect.tap(() => syncStorage.recordFinishedWrite(clientMutation)),
             ),
         }),
       ),
@@ -80,8 +80,8 @@ const layerHttpApi = Layer.effect(
 )
 
 export const layerHttpApiClient = HttpApiMiddleware.layerClient(WriteConfirmationHttpApi, ({ request, next }) =>
-  Effect.flatMap(Effect.service(CurrentClientWrite), (currentClientWrite) =>
-    Option.match(currentClientWrite, {
+  Effect.flatMap(Effect.service(CurrentMutation), (currentMutation) =>
+    Option.match(currentMutation, {
       onNone: () => next(request),
       onSome: ({ clientId, writeId }) =>
         next(HttpClientRequest.setHeaders(request, { [clientIdHeader]: clientId, [writeIdHeader]: writeId })),
