@@ -102,9 +102,12 @@ describe.skipIf(postgresUrl === undefined)("PgSyncReactivity", () => {
           const secondInvalidations = yield* invalidatedKeys(secondServer, [notesForOrganizationOne, doneMarkerKey])
 
           firstServer.invalidateUnsafe([notesForOrganizationOne])
+
+          expect(yield* Queue.take(secondInvalidations)).toEqual(notesForOrganizationOne)
+
           yield* firstServer.mutation([doneMarkerKey], Effect.void)
 
-          expect(yield* takeUntilMarker(secondInvalidations)).toEqual([notesForOrganizationOne, doneMarkerKey])
+          expect(yield* Queue.take(secondInvalidations)).toEqual(doneMarkerKey)
         }),
       ),
     30_000,
