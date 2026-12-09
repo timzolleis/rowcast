@@ -5,7 +5,7 @@ import { HttpRouter } from "effect/http"
 import { RpcSerialization, RpcServer } from "effect/rpc"
 import { SqlClient } from "effect/sql"
 import { createServer } from "node:http"
-import { PgSyncStorage, RowSelection, SyncWake, WriteConfirmationMiddleware } from "@rowcast/core"
+import { PgSyncStorage, RowSelection, SyncReactivity, WriteConfirmationMiddleware } from "@rowcast/core"
 import {
   AppRpcs,
   AppSync,
@@ -120,7 +120,7 @@ export const notesServerLayer = (port: number) =>
       ),
     ),
     Layer.provide(PgSyncStorage.layer),
-    Layer.provide(SyncWake.layerMemory),
+    Layer.provide(SyncReactivity.layerMemory),
     Layer.provide(DatabaseLayer),
     Layer.provide(NodeHttpServer.layer(createServer, { port })),
   )

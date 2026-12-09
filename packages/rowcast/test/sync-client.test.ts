@@ -8,7 +8,7 @@ import { SyncClient } from "../src/client/sync-client.ts"
 import { PageEventTargets, SyncLeader } from "../src/client/sync-leader.ts"
 import { SyncRowStore } from "../src/client/sync-row-store.ts"
 import { PgSyncStorage } from "../src/server/pg-sync-storage.ts"
-import { SyncWake } from "../src/server/sync-wake.ts"
+import { SyncReactivity } from "../src/server/sync-reactivity.ts"
 import type { SyncRequest } from "../src/sync-message.ts"
 import { SyncVersion } from "../src/sync-version.ts"
 import { WriteConfirmationMiddleware } from "../src/write-confirmation-middleware.ts"
@@ -103,7 +103,7 @@ const TestLayer = AppSyncClientLayer.pipe(
     ),
   ),
   Layer.provideMerge(PgSyncStorage.layer),
-  Layer.provideMerge(Layer.mergeAll(SyncWake.layerMemory, AppStore.layer, SyncRowStore.layerMemory)),
+  Layer.provideMerge(Layer.mergeAll(SyncReactivity.layerMemory, AppStore.layer, SyncRowStore.layerMemory)),
   Layer.provideMerge(PgliteClient.layer()),
 )
 

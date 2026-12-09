@@ -1,4 +1,4 @@
-import { Effect, HashMap, Match, Option, PubSub, Queue, Ref, Stream } from "effect"
+import { Effect, HashMap, Option, Queue, Ref, Stream } from "effect"
 import type { Cause } from "effect"
 import { RowSelection } from "../row-selection.ts"
 import { AudienceDropped, AudienceRefused, RowsFrame, WritesFinished } from "../sync-message.ts"
@@ -7,8 +7,7 @@ import { firstSyncVersion } from "../sync-version.ts"
 import type { SyncVersion } from "../sync-version.ts"
 import { SyncStorage } from "./sync-storage.ts"
 import type { SyncStorageError } from "./sync-storage.ts"
-import { SyncWake, viewAudienceWakeKey } from "./sync-wake.ts"
-import type { SyncWakeKey } from "./sync-wake.ts"
+import { clientSyncKey, everyStreamSyncKey, SyncReactivity, viewAudienceSyncKey } from "./sync-reactivity.ts"
 
 export const messageBufferSize = 16
 
@@ -32,8 +31,8 @@ const noPendingReads: PendingReads = { readers: new Set(), finishedWrites: false
 
 const readerViewAudience = (reader: ViewAudienceReader) => ({ view: reader.view, audience: reader.audience })
 
-const readerWakeKey = (reader: ViewAudienceReader) =>
-  viewAudienceWakeKey({ viewName: reader.view.name, audienceKey: reader.audience.key })
+const readerSyncKey = (reader: ViewAudienceReader) =>
+  viewAudienceSyncKey({ viewName: reader.view.name, audienceKey: reader.audience.key })
 
 export const openSyncStream = <Requirements>(input: {
   readonly pageSize: number
@@ -41,14 +40,13 @@ export const openSyncStream = <Requirements>(input: {
     (watchedAudienceKeys: ReadonlyArray<string>) => Effect.Effect<ViewReaders, never, Requirements>
   >
   readonly request: SyncRequest
-}): Stream.Stream<SyncMessage, never, Requirements | SyncStorage | SyncWake> =>
-  Stream.callback<SyncMessage, never, Requirements | SyncStorage | SyncWake>(
+}): Stream.Stream<SyncMessage, never, Requirements | SyncStorage | SyncReactivity> =>
+  Stream.callback<SyncMessage, never, Requirements | SyncStorage | SyncReactivity>(
     (messages: Queue.Queue<SyncMessage, Cause.Done>) =>
       Effect.gen(function* () {
         const { pageSize, request } = input
         const syncStorage = yield* SyncStorage
-        const syncWake = yield* SyncWake
-        const wakeKeys = yield* syncWake.subscribe
+        const syncReactivity = yield* SyncReactivity
 
         const resolvedViews = yield* Effect.forEach(input.viewReaders, (resolveReaders) =>
           resolveReaders(request.watchedAudienceKeys),
@@ -56,18 +54,39 @@ export const openSyncStream = <Requirements>(input: {
 
         const readers = resolvedViews.flatMap((viewReaders) => viewReaders.readers)
         const refusedKeys = [...new Set(resolvedViews.flatMap((viewReaders) => viewReaders.refusedKeys))]
-        const readerPerWakeKey = HashMap.fromIterable(readers.map((reader) => [readerWakeKey(reader), reader] as const))
+        const readerPerSyncKey = HashMap.fromIterable(readers.map((reader) => [readerSyncKey(reader), reader] as const))
 
-        const cursorPerWakeKey = yield* Ref.make(
+        const pendingReadChanges = yield* Queue.unbounded<(pending: PendingReads) => PendingReads>()
+
+        const registerPendingRead = (syncKey: string, pendingRead: (pending: PendingReads) => PendingReads) =>
+          syncReactivity.registerUnsafe([syncKey], () => {
+            Queue.offerUnsafe(pendingReadChanges, pendingRead)
+          })
+
+        yield* Effect.acquireRelease(
+          Effect.sync(() => [
+            ...readers.map((reader) =>
+              registerPendingRead(readerSyncKey(reader), (pending) => ({
+                ...pending,
+                readers: new Set([...pending.readers, reader]),
+              })),
+            ),
+            registerPendingRead(clientSyncKey(request.clientId), (pending) => ({ ...pending, finishedWrites: true })),
+            registerPendingRead(everyStreamSyncKey, () => ({ readers: new Set(readers), finishedWrites: true })),
+          ]),
+          (unregisters) => Effect.sync(() => unregisters.forEach((unregister) => unregister())),
+        )
+
+        const cursorPerSyncKey = yield* Ref.make(
           HashMap.fromIterable(
             request.cursors.map(
-              ({ viewName, audienceKey, cursor }) => [viewAudienceWakeKey({ viewName, audienceKey }), cursor] as const,
+              ({ viewName, audienceKey, cursor }) => [viewAudienceSyncKey({ viewName, audienceKey }), cursor] as const,
             ),
           ),
         )
 
         const setCursor = (reader: ViewAudienceReader, cursor: SyncVersion) =>
-          Ref.update(cursorPerWakeKey, HashMap.set(readerWakeKey(reader), cursor))
+          Ref.update(cursorPerSyncKey, HashMap.set(readerSyncKey(reader), cursor))
 
         const sendRowsFrame = (frame: {
           readonly reader: ViewAudienceReader
@@ -174,16 +193,16 @@ export const openSyncStream = <Requirements>(input: {
           })
 
         const sendReaderChanges = (reader: ViewAudienceReader) =>
-          Effect.flatMap(Ref.get(cursorPerWakeKey), (cursors) =>
-            Option.match(HashMap.get(cursors, readerWakeKey(reader)), {
+          Effect.flatMap(Ref.get(cursorPerSyncKey), (cursors) =>
+            Option.match(HashMap.get(cursors, readerSyncKey(reader)), {
               onNone: () => sendFirstLoad(reader),
               onSome: (cursor) => sendChangesAfter(reader, cursor),
             }),
           )
 
         const sendChangesAfterRequestCursor = (reader: ViewAudienceReader) =>
-          Effect.flatMap(Ref.get(cursorPerWakeKey), (cursors) =>
-            Option.match(HashMap.get(cursors, readerWakeKey(reader)), {
+          Effect.flatMap(Ref.get(cursorPerSyncKey), (cursors) =>
+            Option.match(HashMap.get(cursors, readerSyncKey(reader)), {
               onNone: () => sendFirstLoad(reader),
               onSome: (cursor) =>
                 Effect.gen(function* () {
@@ -197,7 +216,7 @@ export const openSyncStream = <Requirements>(input: {
           )
 
         const droppedCursors = request.cursors.filter(
-          ({ viewName, audienceKey }) => !HashMap.has(readerPerWakeKey, viewAudienceWakeKey({ viewName, audienceKey })),
+          ({ viewName, audienceKey }) => !HashMap.has(readerPerSyncKey, viewAudienceSyncKey({ viewName, audienceKey })),
         )
 
         const finishedWriteSequence = yield* Ref.make(yield* syncStorage.getFinishedWriteSequence(request.clientId))
@@ -215,50 +234,9 @@ export const openSyncStream = <Requirements>(input: {
           yield* Queue.offer(messages, WritesFinished.make({ writes: newlyFinished.finishedWrites }))
         })
 
-        const pendingReads = yield* Ref.make(noPendingReads)
-        const readsWaiting = yield* Queue.dropping<void>(1)
-
-        const pendingReadsAfterWakes = (pending: PendingReads, takenWakeKeys: ReadonlyArray<SyncWakeKey>) => {
-          const pendingReaders = new Set(pending.readers)
-          let pendingFinishedWrites = pending.finishedWrites
-
-          for (const wakeKey of takenWakeKeys) {
-            Match.value(wakeKey).pipe(
-              Match.tagsExhaustive({
-                EveryStreamWake: () => {
-                  for (const reader of readers) pendingReaders.add(reader)
-
-                  pendingFinishedWrites = true
-                },
-                ClientWake: ({ clientId }) => {
-                  if (clientId === request.clientId) pendingFinishedWrites = true
-                },
-                ViewAudienceWake: (viewAudienceWake) => {
-                  Option.map(HashMap.get(readerPerWakeKey, viewAudienceWake), (reader) => pendingReaders.add(reader))
-                },
-              }),
-            )
-          }
-
-          return { readers: pendingReaders, finishedWrites: pendingFinishedWrites }
-        }
-
-        const collectWakes = Effect.forever(
-          Effect.gen(function* () {
-            const takenWakeKeys = yield* PubSub.takeAll(wakeKeys)
-
-            const pending = yield* Ref.updateAndGet(pendingReads, (current) =>
-              pendingReadsAfterWakes(current, takenWakeKeys),
-            )
-
-            if (pending.readers.size > 0 || pending.finishedWrites) yield* Queue.offer(readsWaiting, undefined)
-          }),
-        )
-
         const sendPendingReads = Effect.gen(function* () {
-          yield* Queue.take(readsWaiting)
-
-          const pending = yield* Ref.getAndSet(pendingReads, noPendingReads)
+          const pendingReadsTaken = yield* Queue.takeAll(pendingReadChanges)
+          const pending = pendingReadsTaken.reduce((current, pendingRead) => pendingRead(current), noPendingReads)
 
           yield* Effect.forEach(
             readers.filter((reader) => pending.readers.has(reader)),
@@ -282,7 +260,6 @@ export const openSyncStream = <Requirements>(input: {
           ...(finishedWrites.length === 0 ? [] : [WritesFinished.make({ writes: finishedWrites })]),
         ])
 
-        yield* Effect.forkScoped(collectWakes)
         yield* Effect.forEach(readers, sendChangesAfterRequestCursor, { discard: true })
 
         return yield* Effect.forever(sendPendingReads)

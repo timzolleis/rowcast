@@ -7,7 +7,7 @@ import { describe } from "vitest"
 import { PgSyncStorage } from "../src/server/pg-sync-storage.ts"
 import { SyncStorage } from "../src/server/sync-storage.ts"
 import type { SyncStorageError } from "../src/server/sync-storage.ts"
-import { SyncWake } from "../src/server/sync-wake.ts"
+import { SyncReactivity } from "../src/server/sync-reactivity.ts"
 import { SyncVersion } from "../src/sync-version.ts"
 
 const postgresUrl = process.env.SYNC_TEST_POSTGRES_URL
@@ -42,7 +42,7 @@ const TestPostgres = Layer.unwrap(
   }),
 )
 
-const TestLayer = PgSyncStorage.layer.pipe(Layer.provideMerge(Layer.mergeAll(TestPostgres, SyncWake.layerMemory)))
+const TestLayer = PgSyncStorage.layer.pipe(Layer.provideMerge(Layer.mergeAll(TestPostgres, SyncReactivity.layerMemory)))
 
 const noteIdAt = (noteIndex: number) => `note_${String(noteIndex).padStart(3, "0")}`
 
