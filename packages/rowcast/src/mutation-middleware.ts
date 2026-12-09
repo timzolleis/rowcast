@@ -7,33 +7,27 @@ import { SyncStorage, SyncStorageError } from "./server/sync-storage.ts"
 import type { ClientMutation } from "./server/sync-storage.ts"
 
 const clientIdHeader = "x-rowcast-client-id"
-const mutationIdHeader = "x-rowcast-write-id"
+const mutationIdHeader = "x-rowcast-mutation-id"
 
 const clientMutationInHeaders = (headers: Headers.Headers): Option.Option<ClientMutation> =>
   Option.all({ clientId: Headers.get(headers, clientIdHeader), mutationId: Headers.get(headers, mutationIdHeader) })
 
-export class WriteConfirmationRpc extends RpcMiddleware.Service<WriteConfirmationRpc>()(
-  "rowcast/WriteConfirmationRpc",
-  {
-    error: SyncStorageError,
-    requiredForClient: true,
-  },
-) {}
+export class MutationRpc extends RpcMiddleware.Service<MutationRpc>()("rowcast/MutationRpc", {
+  error: SyncStorageError,
+  requiredForClient: true,
+}) {}
 
-export class WriteConfirmationHttpApi extends HttpApiMiddleware.Service<WriteConfirmationHttpApi>()(
-  "rowcast/WriteConfirmationHttpApi",
-  {
-    error: SyncStorageError,
-    requiredForClient: true,
-  },
-) {}
+export class MutationHttpApi extends HttpApiMiddleware.Service<MutationHttpApi>()("rowcast/MutationHttpApi", {
+  error: SyncStorageError,
+  requiredForClient: true,
+}) {}
 
 const layerRpc = Layer.effect(
-  WriteConfirmationRpc,
+  MutationRpc,
   Effect.gen(function* () {
     const syncStorage = yield* SyncStorage
 
-    return WriteConfirmationRpc.of((handler, { headers }) =>
+    return MutationRpc.of((handler, { headers }) =>
       Option.match(clientMutationInHeaders(headers), {
         onNone: () => handler,
         onSome: (clientMutation) =>
@@ -46,7 +40,7 @@ const layerRpc = Layer.effect(
   }),
 )
 
-export const layerRpcClient = RpcMiddleware.layerClient(WriteConfirmationRpc, ({ request, next }) =>
+export const layerRpcClient = RpcMiddleware.layerClient(MutationRpc, ({ request, next }) =>
   Effect.flatMap(Effect.service(CurrentMutation), (currentMutation) =>
     Option.match(currentMutation, {
       onNone: () => next(request),
@@ -60,11 +54,11 @@ export const layerRpcClient = RpcMiddleware.layerClient(WriteConfirmationRpc, ({
 )
 
 const layerHttpApi = Layer.effect(
-  WriteConfirmationHttpApi,
+  MutationHttpApi,
   Effect.gen(function* () {
     const syncStorage = yield* SyncStorage
 
-    return WriteConfirmationHttpApi.of((handler) =>
+    return MutationHttpApi.of((handler) =>
       Effect.flatMap(Effect.service(HttpServerRequest.HttpServerRequest), (request) =>
         Option.match(clientMutationInHeaders(request.headers), {
           onNone: () => handler,
@@ -79,7 +73,7 @@ const layerHttpApi = Layer.effect(
   }),
 )
 
-export const layerHttpApiClient = HttpApiMiddleware.layerClient(WriteConfirmationHttpApi, ({ request, next }) =>
+export const layerHttpApiClient = HttpApiMiddleware.layerClient(MutationHttpApi, ({ request, next }) =>
   Effect.flatMap(Effect.service(CurrentMutation), (currentMutation) =>
     Option.match(currentMutation, {
       onNone: () => next(request),
@@ -89,9 +83,9 @@ export const layerHttpApiClient = HttpApiMiddleware.layerClient(WriteConfirmatio
   ),
 )
 
-export const WriteConfirmationMiddleware = {
-  Rpc: WriteConfirmationRpc,
-  HttpApi: WriteConfirmationHttpApi,
+export const MutationMiddleware = {
+  Rpc: MutationRpc,
+  HttpApi: MutationHttpApi,
   layerRpc,
   layerRpcClient,
   layerHttpApi,

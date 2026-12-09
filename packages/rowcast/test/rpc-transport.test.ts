@@ -8,7 +8,7 @@ import { PgSyncStorage } from "../src/server/pg-sync-storage.ts"
 import type { SyncStorage } from "../src/server/sync-storage.ts"
 import { SyncReactivity } from "../src/server/sync-reactivity.ts"
 import type { SyncMessage, SyncRequest } from "../src/sync-message.ts"
-import { WriteConfirmationMiddleware } from "../src/write-confirmation-middleware.ts"
+import { MutationMiddleware } from "../src/mutation-middleware.ts"
 import {
   AppStore,
   AppSync,
@@ -37,7 +37,7 @@ const TouchNothing = Rpc.make("TouchNothing")
 
 const AppRpcs = RpcGroup.make(RenameNote, TouchNothing, AppSync.rpc)
   .middleware(SessionRpc)
-  .middleware(WriteConfirmationMiddleware.Rpc)
+  .middleware(MutationMiddleware.Rpc)
 
 const AppRpcsLayer = AppRpcs.toLayer(
   Effect.gen(function* () {
@@ -65,8 +65,8 @@ const appRpcsLayerFromStorage = (storageLayer: Layer.Layer<SyncStorage, never, S
     Layer.provideMerge(
       Layer.mergeAll(
         SessionRpcLayer,
-        WriteConfirmationMiddleware.layerRpc,
-        WriteConfirmationMiddleware.layerRpcClient,
+        MutationMiddleware.layerRpc,
+        MutationMiddleware.layerRpcClient,
         AppSyncServerLayer,
       ),
     ),

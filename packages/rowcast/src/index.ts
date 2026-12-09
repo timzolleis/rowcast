@@ -52,4 +52,4 @@ export { SyncVersion } from "./sync-version.ts"
 
 export { SyncedView, ViewChange } from "./synced-view.ts"
 
-export { WriteConfirmationMiddleware } from "./write-confirmation-middleware.ts"
+export { MutationMiddleware } from "./mutation-middleware.ts"

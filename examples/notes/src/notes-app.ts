@@ -1,6 +1,6 @@
 import { Context, Schema } from "effect"
 import { Rpc, RpcGroup, RpcMiddleware } from "effect/rpc"
-import { Audience, Rowcast, SyncedView, WriteConfirmationMiddleware } from "@rowcast/core"
+import { Audience, Rowcast, SyncedView, MutationMiddleware } from "@rowcast/core"
 
 export class CurrentUser extends Context.Service<
   CurrentUser,
@@ -41,4 +41,4 @@ export const RenameNote = Rpc.make("RenameNote", { payload: { noteId: Schema.Str
 
 export const AppRpcs = RpcGroup.make(AddNote, RenameNote, AppSync.rpc)
   .middleware(SessionMiddleware)
-  .middleware(WriteConfirmationMiddleware.Rpc)
+  .middleware(MutationMiddleware.Rpc)

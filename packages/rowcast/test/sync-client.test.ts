@@ -11,7 +11,7 @@ import { PgSyncStorage } from "../src/server/pg-sync-storage.ts"
 import { SyncReactivity } from "../src/server/sync-reactivity.ts"
 import type { SyncRequest } from "../src/sync-message.ts"
 import { SyncVersion } from "../src/sync-version.ts"
-import { WriteConfirmationMiddleware } from "../src/write-confirmation-middleware.ts"
+import { MutationMiddleware } from "../src/mutation-middleware.ts"
 import {
   AppStore,
   AppSync,
@@ -50,7 +50,7 @@ const ReadTraceId = Rpc.make("ReadTraceId", { success: Schema.String })
 
 const AppRpcs = RpcGroup.make(RenameNote, RefuseRename, TouchNothing, ReadTraceId, AppSync.rpc)
   .middleware(SessionRpc)
-  .middleware(WriteConfirmationMiddleware.Rpc)
+  .middleware(MutationMiddleware.Rpc)
 
 const AppRpcsLayer = AppRpcs.toLayer(
   Effect.gen(function* () {
@@ -91,12 +91,7 @@ const TestLayer = AppSyncClientLayer.pipe(
   Layer.provideMerge(Layer.effect(AppRpcClient, makeAppRpcClient)),
   Layer.provideMerge(AppRpcsLayer),
   Layer.provideMerge(
-    Layer.mergeAll(
-      SessionRpcLayer,
-      WriteConfirmationMiddleware.layerRpc,
-      WriteConfirmationMiddleware.layerRpcClient,
-      AppSyncServerLayer,
-    ),
+    Layer.mergeAll(SessionRpcLayer, MutationMiddleware.layerRpc, MutationMiddleware.layerRpcClient, AppSyncServerLayer),
   ),
   Layer.provideMerge(PgSyncStorage.layer),
   Layer.provideMerge(Layer.mergeAll(SyncReactivity.layerMemory, AppStore.layer, SyncRowStore.layerMemory)),
@@ -599,12 +594,12 @@ clientTest(
 it("a group without the write confirmation middleware is refused by the compiler", () => {
   const UnconfirmedRpcs = RpcGroup.make(RenameNote, AppSync.rpc).middleware(SessionRpc)
 
-  // @ts-expect-error the group lacks .middleware(WriteConfirmationMiddleware.Rpc)
+  // @ts-expect-error the group lacks .middleware(MutationMiddleware.Rpc)
   expect(AppSyncClient.layerRpc(UnconfirmedRpcs)).toBeDefined()
 })
 
 it("a group without the sync RPC is refused by the compiler", () => {
-  const RpcsWithoutSync = RpcGroup.make(RenameNote).middleware(WriteConfirmationMiddleware.Rpc)
+  const RpcsWithoutSync = RpcGroup.make(RenameNote).middleware(MutationMiddleware.Rpc)
 
   // @ts-expect-error the group lacks AppSync.rpc
   expect(AppSyncClient.layerRpc(RpcsWithoutSync)).toBeDefined()

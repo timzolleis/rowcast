@@ -1,7 +1,7 @@
 import { Context, Effect, Layer } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { RpcClient, RpcSerialization } from "effect/rpc"
-import { SyncClient, SyncLeader, WriteConfirmationMiddleware } from "@rowcast/core"
+import { SyncClient, SyncLeader, MutationMiddleware } from "@rowcast/core"
 import { layerIndexedDbSyncRowStore } from "@rowcast/core/indexed-db"
 import { AppRpcs, AppSync } from "rowcast-example-notes/notes-app"
 
@@ -27,5 +27,5 @@ export const notesClientLayer = (rpcUrl: string) =>
     AppSyncClient.layerRpc(AppRpcs).pipe(
       Layer.provide(Layer.mergeAll(layerIndexedDbSyncRowStore(storeName), SyncLeader.layerBrowser(storeName))),
     ),
-    Layer.effect(AppRpcClient, makeAppRpcClient).pipe(Layer.provide(WriteConfirmationMiddleware.layerRpcClient)),
+    Layer.effect(AppRpcClient, makeAppRpcClient).pipe(Layer.provide(MutationMiddleware.layerRpcClient)),
   ).pipe(Layer.provide(RpcProtocolLayer(rpcUrl)))

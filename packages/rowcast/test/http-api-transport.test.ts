@@ -18,7 +18,7 @@ import { PgSyncStorage } from "../src/server/pg-sync-storage.ts"
 import { SyncReactivity } from "../src/server/sync-reactivity.ts"
 import { SyncServer } from "../src/server/sync-server.ts"
 import { SyncedView } from "../src/synced-view.ts"
-import { WriteConfirmationMiddleware } from "../src/write-confirmation-middleware.ts"
+import { MutationMiddleware } from "../src/mutation-middleware.ts"
 import {
   AppStore,
   AppSync,
@@ -54,7 +54,7 @@ const NotesGroup = HttpApiGroup.make("notes")
   .add(RenameNote)
   .add(AppSync.endpoint("/sync"))
   .middleware(SessionHttpApi)
-  .middleware(WriteConfirmationMiddleware.HttpApi)
+  .middleware(MutationMiddleware.HttpApi)
 
 const AppApi = HttpApi.make("app").add(NotesGroup)
 
@@ -87,7 +87,7 @@ class AppApiClient extends Context.Service<AppApiClient, Effect.Success<typeof m
 class AppSyncClient extends SyncClient.Service<AppSyncClient>()("test/AppSyncClient", { sync: AppSync }) {}
 
 const ServerLayer = HttpRouter.serve(HttpApiBuilder.layer(AppApi).pipe(Layer.provide(NotesGroupLayer))).pipe(
-  Layer.provide(Layer.mergeAll(SessionHttpApiLayer, WriteConfirmationMiddleware.layerHttpApi, AppSyncServerLayer)),
+  Layer.provide(Layer.mergeAll(SessionHttpApiLayer, MutationMiddleware.layerHttpApi, AppSyncServerLayer)),
   Layer.provide(PgSyncStorage.layer),
   Layer.provide(Layer.mergeAll(SyncReactivity.layerMemory, AppStore.layer)),
   Layer.provide(PgliteClient.layer()),
@@ -95,7 +95,7 @@ const ServerLayer = HttpRouter.serve(HttpApiBuilder.layer(AppApi).pipe(Layer.pro
 
 const TestLayer = Layer.mergeAll(
   AppSyncClient.layerHttpApi(AppApi),
-  Layer.effect(AppApiClient, makeAppApiClient).pipe(Layer.provide(WriteConfirmationMiddleware.layerHttpApiClient)),
+  Layer.effect(AppApiClient, makeAppApiClient).pipe(Layer.provide(MutationMiddleware.layerHttpApiClient)),
 ).pipe(Layer.provide(SyncRowStore.layerMemory), Layer.provide(ServerLayer), Layer.provide(NodeHttpServer.layerTest))
 
 const titles = (noteRows: ReadonlyArray<{ readonly title: string }>) => noteRows.map((note) => note.title)
@@ -148,13 +148,13 @@ it("an API whose endpoints lack the write confirmation middleware is refused by 
     HttpApiGroup.make("notes").add(RenameNote).add(AppSync.endpoint("/sync")).middleware(SessionHttpApi),
   )
 
-  // @ts-expect-error the group lacks .middleware(WriteConfirmationMiddleware.HttpApi)
+  // @ts-expect-error the group lacks .middleware(MutationMiddleware.HttpApi)
   expect(AppSyncClient.layerHttpApi(UnconfirmedApi)).toBeDefined()
 })
 
 it("an API without the sync endpoint is refused by the compiler", () => {
   const ApiWithoutSync = HttpApi.make("app").add(
-    HttpApiGroup.make("notes").add(RenameNote).middleware(WriteConfirmationMiddleware.HttpApi),
+    HttpApiGroup.make("notes").add(RenameNote).middleware(MutationMiddleware.HttpApi),
   )
 
   // @ts-expect-error no group has AppSync.endpoint
@@ -194,7 +194,7 @@ const MeetingApi = HttpApi.make("meetings").add(
   HttpApiGroup.make("meetings")
     .add(MeetingSync.endpoint("/meeting-sync"))
     .middleware(SessionHttpApi)
-    .middleware(WriteConfirmationMiddleware.HttpApi),
+    .middleware(MutationMiddleware.HttpApi),
 )
 
 class MeetingSyncServer extends SyncServer.Service<MeetingSyncServer>()("test/MeetingSyncServer", {
@@ -219,7 +219,7 @@ const MeetingServerLayer = HttpRouter.serve(
   Layer.provide(
     Layer.mergeAll(
       SessionHttpApiLayer,
-      WriteConfirmationMiddleware.layerHttpApi,
+      MutationMiddleware.layerHttpApi,
       MeetingSyncServer.layer.pipe(Layer.provide(Layer.mergeAll(MeetingsLayer, OrganizationAudienceLayer))),
     ),
   ),

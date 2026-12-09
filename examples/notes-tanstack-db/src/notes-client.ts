@@ -3,7 +3,7 @@ import { createCollection } from "@tanstack/db"
 import { Context, Effect, Layer, ManagedRuntime } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { RpcClient, RpcSerialization } from "effect/rpc"
-import { SyncClient, SyncLeader, WriteConfirmationMiddleware } from "@rowcast/core"
+import { SyncClient, SyncLeader, MutationMiddleware } from "@rowcast/core"
 import { layerIndexedDbSyncRowStore } from "@rowcast/core/indexed-db"
 import { AppRpcs, AppSync, Notes, OrganizationAudience } from "rowcast-example-notes/notes-app"
 import type { Note } from "rowcast-example-notes/notes-app"
@@ -28,7 +28,7 @@ const AppClientLayer = Layer.mergeAll(
   AppSyncClient.layerRpc(AppRpcs).pipe(
     Layer.provide(Layer.mergeAll(layerIndexedDbSyncRowStore(syncStoreName), SyncLeader.layerBrowser(syncStoreName))),
   ),
-  Layer.effect(AppRpcClient, makeAppRpcClient).pipe(Layer.provide(WriteConfirmationMiddleware.layerRpcClient)),
+  Layer.effect(AppRpcClient, makeAppRpcClient).pipe(Layer.provide(MutationMiddleware.layerRpcClient)),
 ).pipe(Layer.provide(RpcProtocolLayer))
 
 const runtime = ManagedRuntime.make(AppClientLayer)

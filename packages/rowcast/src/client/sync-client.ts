@@ -40,8 +40,8 @@ import type { ClientState, ClientView, PendingWrite, RowsEdit } from "./client-s
 import { SyncLeader } from "./sync-leader.ts"
 import { SyncRowStore } from "./sync-row-store.ts"
 import { FrameStored, LeaderStarted, MessageRelayed, TabMessage, TabStateChanged } from "./tab-message.ts"
-import { layerHttpApiClient, layerRpcClient } from "../write-confirmation-middleware.ts"
-import type { WriteConfirmationHttpApi, WriteConfirmationRpc } from "../write-confirmation-middleware.ts"
+import { layerHttpApiClient, layerRpcClient } from "../mutation-middleware.ts"
+import type { MutationHttpApi, MutationRpc } from "../mutation-middleware.ts"
 
 export class SyncRpcMissing extends Data.TaggedError("SyncRpcMissing")<{ readonly syncName: string }> {}
 
@@ -541,36 +541,36 @@ const openSyncClient = (input: {
     return service
   })
 
-type RpcTagsWithoutWriteConfirmation<Rpcs> = Rpcs extends Rpc.Any
-  ? [WriteConfirmationRpc] extends [Rpc.Middleware<Rpcs>]
+type RpcTagsWithoutMutationMiddleware<Rpcs> = Rpcs extends Rpc.Any
+  ? [MutationRpc] extends [Rpc.Middleware<Rpcs>]
     ? never
     : Rpc.Tag<Rpcs>
   : never
 
 export type SyncRpcGroupCheck<Rpcs extends Rpc.Any, SyncName extends string> = [
-  RpcTagsWithoutWriteConfirmation<Rpcs>,
+  RpcTagsWithoutMutationMiddleware<Rpcs>,
 ] extends [never]
   ? [SyncName] extends [Rpc.Tag<Rpcs>]
     ? unknown
     : { readonly "This group has no sync RPC. Add it with": `RpcGroup.make(..., ${SyncName}.rpc)` }
   : {
-      readonly "Add .middleware(WriteConfirmationMiddleware.Rpc) to this group. These RPCs lack it": RpcTagsWithoutWriteConfirmation<Rpcs>
+      readonly "Add .middleware(MutationMiddleware.Rpc) to this group. These RPCs lack it": RpcTagsWithoutMutationMiddleware<Rpcs>
     }
 
-type EndpointNamesWithoutWriteConfirmation<Endpoints> = Endpoints extends HttpApiEndpoint.Constraint
-  ? [WriteConfirmationHttpApi] extends [HttpApiEndpoint.Middleware<Endpoints>]
+type EndpointNamesWithoutMutationMiddleware<Endpoints> = Endpoints extends HttpApiEndpoint.Constraint
+  ? [MutationHttpApi] extends [HttpApiEndpoint.Middleware<Endpoints>]
     ? never
     : HttpApiEndpoint.Identifier<Endpoints>
   : never
 
 export type SyncHttpApiCheck<Groups extends HttpApiGroup.Constraint, SyncName extends string> = [
-  EndpointNamesWithoutWriteConfirmation<HttpApiGroup.Endpoints<Groups>>,
+  EndpointNamesWithoutMutationMiddleware<HttpApiGroup.Endpoints<Groups>>,
 ] extends [never]
   ? [SyncName] extends [HttpApiEndpoint.Identifier<HttpApiGroup.Endpoints<Groups>>]
     ? unknown
     : { readonly "This API has no sync endpoint. Add it to a group with": `.add(${SyncName}.endpoint(path))` }
   : {
-      readonly "Add .middleware(WriteConfirmationMiddleware.HttpApi) after the last .add of each group. These endpoints lack it": EndpointNamesWithoutWriteConfirmation<
+      readonly "Add .middleware(MutationMiddleware.HttpApi) after the last .add of each group. These endpoints lack it": EndpointNamesWithoutMutationMiddleware<
         HttpApiGroup.Endpoints<Groups>
       >
     }

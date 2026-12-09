@@ -33,11 +33,11 @@ It starts the server and Vite on 3212 and 5212 unless they already listen, opens
 
 ## Files
 
-| File                    | Shows                                                                                                                                                                                 |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/notes-client.ts`   | The client layer: `AppSyncClient.layerRpc`, `layerIndexedDbSyncRowStore`, `SyncLeader.layerBrowser`, and the RPC client for writes with `WriteConfirmationMiddleware.layerRpcClient`. |
-| `src/notes-query.ts`    | `NotesQuery`, a `SyncedQuery.Service`: the notes of an organization as an Effect UI stream query.                                                                                     |
-| `src/note-commands.ts`  | `AddNote` and `RenameNote`: `Command.Service`s whose layers are `syncClient.action(Notes, { optimistic, send })`.                                                                     |
-| `src/notes-page.ts`     | The page: reads `NotesQuery` in `queries`, renders nothing until the first value, runs the commands, shows a failed write.                                                            |
-| `src/main.ts`           | Mounts the page with `BrowserHost.mount` and provides the client layer.                                                                                                               |
-| `test/browser-check.ts` | The Playwright check above.                                                                                                                                                           |
+| File                    | Shows                                                                                                                                                                        |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/notes-client.ts`   | The client layer: `AppSyncClient.layerRpc`, `layerIndexedDbSyncRowStore`, `SyncLeader.layerBrowser`, and the RPC client for writes with `MutationMiddleware.layerRpcClient`. |
+| `src/notes-query.ts`    | `NotesQuery`, a `SyncedQuery.Service`: the notes of an organization as an Effect UI stream query.                                                                            |
+| `src/note-commands.ts`  | `AddNote` and `RenameNote`: `Command.Service`s whose layers are `syncClient.action(Notes, { optimistic, send })`.                                                            |
+| `src/notes-page.ts`     | The page: reads `NotesQuery` in `queries`, renders nothing until the first value, runs the commands, shows a failed write.                                                   |
+| `src/main.ts`           | Mounts the page with `BrowserHost.mount` and provides the client layer.                                                                                                      |
+| `test/browser-check.ts` | The Playwright check above.                                                                                                                                                  |
