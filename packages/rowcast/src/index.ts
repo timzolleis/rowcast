@@ -31,6 +31,10 @@ export type { PgSyncStorageOptions } from "./server/pg-sync-storage.ts"
 
 export { SyncMaintenance } from "./server/sync-maintenance.ts"
 
+export { SyncServer } from "./server/sync-server.ts"
+
+export type { SyncServerService } from "./server/sync-server.ts"
+
 export { SyncStorage, SyncStorageError } from "./server/sync-storage.ts"
 
 export { SyncReactivity } from "./server/sync-reactivity.ts"

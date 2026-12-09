@@ -16,16 +16,16 @@ import { SyncRowStore } from "../src/client/sync-row-store.ts"
 import { Rowcast } from "../src/rowcast.ts"
 import { PgSyncStorage } from "../src/server/pg-sync-storage.ts"
 import { SyncReactivity } from "../src/server/sync-reactivity.ts"
+import { SyncServer } from "../src/server/sync-server.ts"
 import { SyncedView } from "../src/synced-view.ts"
 import { WriteConfirmationMiddleware } from "../src/write-confirmation-middleware.ts"
 import {
   AppStore,
   AppSync,
-  BatchAudienceLayer,
+  AppSyncServer,
+  AppSyncServerLayer,
   CurrentUser,
-  DocumentsLayer,
   Notes,
-  NotesLayer,
   NoteWrittenEvent,
   OrganizationAudience,
   OrganizationAudienceLayer,
@@ -61,6 +61,7 @@ const AppApi = HttpApi.make("app").add(NotesGroup)
 const NotesGroupLayer = HttpApiBuilder.group(AppApi, "notes", (handlers) =>
   Effect.gen(function* () {
     const appStore = yield* AppStore
+    const syncServer = yield* AppSyncServer
 
     return handlers
       .handle("RenameNote", ({ payload }) =>
@@ -70,10 +71,10 @@ const NotesGroupLayer = HttpApiBuilder.group(AppApi, "notes", (handlers) =>
             { organizationId: "org_1", noteId: payload.noteId, title: payload.title.trim() },
           ])
 
-          yield* AppSync.publish(NoteWrittenEvent.make({ organizationId: "org_1", noteId: payload.noteId }))
+          yield* syncServer.handleEvent(NoteWrittenEvent.make({ organizationId: "org_1", noteId: payload.noteId }))
         }),
       )
-      .handle("AppSync", AppSync.handleEndpoint)
+      .handle("AppSync", ({ payload }) => syncServer.getSyncStream(payload))
   }),
 )
 
@@ -86,16 +87,7 @@ class AppApiClient extends Context.Service<AppApiClient, Effect.Success<typeof m
 class AppSyncClient extends SyncClient.Service<AppSyncClient>()("test/AppSyncClient", { sync: AppSync }) {}
 
 const ServerLayer = HttpRouter.serve(HttpApiBuilder.layer(AppApi).pipe(Layer.provide(NotesGroupLayer))).pipe(
-  Layer.provide(
-    Layer.mergeAll(
-      SessionHttpApiLayer,
-      WriteConfirmationMiddleware.layerHttpApi,
-      NotesLayer,
-      DocumentsLayer,
-      OrganizationAudienceLayer,
-      BatchAudienceLayer,
-    ),
-  ),
+  Layer.provide(Layer.mergeAll(SessionHttpApiLayer, WriteConfirmationMiddleware.layerHttpApi, AppSyncServerLayer)),
   Layer.provide(PgSyncStorage.layer),
   Layer.provide(Layer.mergeAll(SyncReactivity.layerMemory, AppStore.layer)),
   Layer.provide(PgliteClient.layer()),
@@ -205,6 +197,10 @@ const MeetingApi = HttpApi.make("meetings").add(
     .middleware(WriteConfirmationMiddleware.HttpApi),
 )
 
+class MeetingSyncServer extends SyncServer.Service<MeetingSyncServer>()("test/MeetingSyncServer", {
+  sync: MeetingSync,
+}) {}
+
 class MeetingSyncClient extends SyncClient.Service<MeetingSyncClient>()("test/MeetingSyncClient", {
   sync: MeetingSync,
 }) {}
@@ -213,7 +209,9 @@ const MeetingServerLayer = HttpRouter.serve(
   HttpApiBuilder.layer(MeetingApi).pipe(
     Layer.provide(
       HttpApiBuilder.group(MeetingApi, "meetings", (handlers) =>
-        Effect.succeed(handlers.handle("MeetingSync", MeetingSync.handleEndpoint)),
+        Effect.map(Effect.service(MeetingSyncServer), (syncServer) =>
+          handlers.handle("MeetingSync", ({ payload }) => syncServer.getSyncStream(payload)),
+        ),
       ),
     ),
   ),
@@ -222,8 +220,7 @@ const MeetingServerLayer = HttpRouter.serve(
     Layer.mergeAll(
       SessionHttpApiLayer,
       WriteConfirmationMiddleware.layerHttpApi,
-      MeetingsLayer,
-      OrganizationAudienceLayer,
+      MeetingSyncServer.layer.pipe(Layer.provide(Layer.mergeAll(MeetingsLayer, OrganizationAudienceLayer))),
     ),
   ),
   Layer.provide(PgSyncStorage.layer),

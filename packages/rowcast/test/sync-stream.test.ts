@@ -12,24 +12,12 @@ import type { ViewAudienceReader } from "../src/server/sync-stream.ts"
 import { SyncReactivity } from "../src/server/sync-reactivity.ts"
 import type { SyncedRow, SyncMessage, SyncRequest } from "../src/sync-message.ts"
 import { SyncVersion } from "../src/sync-version.ts"
-import {
-  AppStore,
-  AppSync,
-  BatchAudienceLayer,
-  CurrentUser,
-  DocumentsLayer,
-  NotesLayer,
-  NoteWrittenEvent,
-  OrganizationAudienceLayer,
-} from "./fixtures/notes-app.ts"
+import { AppStore, AppSyncServer, AppSyncServerLayer, CurrentUser, NoteWrittenEvent } from "./fixtures/notes-app.ts"
 
-const TestLayer = Layer.mergeAll(
-  NotesLayer,
-  DocumentsLayer,
-  OrganizationAudienceLayer,
-  BatchAudienceLayer,
-  PgSyncStorage.layer,
-).pipe(Layer.provideMerge(Layer.mergeAll(PgliteClient.layer(), SyncReactivity.layerMemory, AppStore.layer)))
+const TestLayer = AppSyncServerLayer.pipe(
+  Layer.provideMerge(PgSyncStorage.layer),
+  Layer.provideMerge(Layer.mergeAll(PgliteClient.layer(), SyncReactivity.layerMemory, AppStore.layer)),
+)
 
 const currentUser = CurrentUser.of({ userId: "user_1", organizationIds: ["org_1"], readableBatchIds: ["batch_1"] })
 
@@ -60,7 +48,9 @@ const writeNote = (note: { readonly noteId: string; readonly title: string }) =>
       { ...note, organizationId: "org_1" },
     ])
 
-    yield* AppSync.publish(NoteWrittenEvent.make({ organizationId: "org_1", noteId: note.noteId }))
+    yield* Effect.flatMap(Effect.service(AppSyncServer), (syncServer) =>
+      syncServer.handleEvent(NoteWrittenEvent.make({ organizationId: "org_1", noteId: note.noteId })),
+    )
   })
 
 const deleteNote = (noteId: string) =>
@@ -68,11 +58,21 @@ const deleteNote = (noteId: string) =>
     const appStore = yield* AppStore
 
     yield* Ref.update(appStore.notes, (storedNotes) => storedNotes.filter((storedNote) => storedNote.noteId !== noteId))
-    yield* AppSync.publish(NoteWrittenEvent.make({ organizationId: "org_1", noteId }))
+    yield* Effect.flatMap(Effect.service(AppSyncServer), (syncServer) =>
+      syncServer.handleEvent(NoteWrittenEvent.make({ organizationId: "org_1", noteId })),
+    )
   })
 
+const syncStream = (request: SyncRequest) =>
+  Stream.unwrap(Effect.flatMap(Effect.service(AppSyncServer), (syncServer) => syncServer.getSyncStream(request)))
+
+const syncStreamOnStorage = (syncStorage: SyncStorage["Service"], request: SyncRequest) =>
+  syncStream(request).pipe(
+    Stream.provide(AppSyncServerLayer.pipe(Layer.provide(Layer.succeed(SyncStorage, syncStorage))), { local: true }),
+  )
+
 const firstMessages = (request: SyncRequest, messageCount: number) =>
-  AppSync.stream(request).pipe(
+  syncStream(request).pipe(
     Stream.take(messageCount),
     Stream.runCollect,
     Effect.provideService(CurrentUser, currentUser),
@@ -84,7 +84,7 @@ const notesCursor = (cursor: number) => ({
   cursor: SyncVersion.make(cursor),
 })
 
-layer(TestLayer)("Rowcast.stream", (it) => {
+layer(TestLayer)("SyncServer.getSyncStream", (it) => {
   it.effect("a client whose cursor is older than the deleted versions gets the rows from the start", () =>
     Effect.gen(function* () {
       yield* reset
@@ -134,18 +134,19 @@ layer(TestLayer)("Rowcast.stream", (it) => {
         pageSize: 2,
         request: emptyRequest,
         viewReaders: [
-          () =>
-            Effect.succeed({
-              readers: [
-                {
-                  view: { name: "Notes" },
-                  audience: { key: "Organization:org_1" },
-                  listRows: () => Effect.die("the read broke"),
-                },
-              ],
-              refusedKeys: [],
-            }),
+          {
+            readers: [
+              {
+                view: { name: "Notes" },
+                audience: { key: "Organization:org_1" },
+                listRows: () => Effect.die("the read broke"),
+              },
+            ],
+            refusedKeys: [],
+          },
         ],
+        syncStorage: yield* SyncStorage,
+        syncReactivity: yield* SyncReactivity,
       }).pipe(Stream.runCollect, Effect.exit)
 
       expect(Exit.isFailure(streamExit)).toBe(true)
@@ -224,7 +225,7 @@ layer(TestLayer)("Rowcast.stream", (it) => {
       const messages = yield* Queue.unbounded<SyncMessage>()
 
       yield* Effect.forkScoped(
-        Stream.runForEach(AppSync.stream(emptyRequest), (message) => Queue.offer(messages, message)).pipe(
+        Stream.runForEach(syncStream(emptyRequest), (message) => Queue.offer(messages, message)).pipe(
           Effect.provideService(CurrentUser, currentUser),
         ),
       )
@@ -337,9 +338,8 @@ layer(TestLayer)("Rowcast.stream", (it) => {
         getFinishedWriteSequence: () => Effect.fail(new SyncStorageError()),
       })
 
-      const streamExit = yield* AppSync.stream(emptyRequest).pipe(
+      const streamExit = yield* syncStreamOnStorage(failingStorage, emptyRequest).pipe(
         Stream.runCollect,
-        Effect.provideService(SyncStorage, failingStorage),
         Effect.provideService(CurrentUser, currentUser),
         Effect.exit,
       )
@@ -360,9 +360,8 @@ layer(TestLayer)("Rowcast.stream", (it) => {
         listRowVersionsAfter: () => Effect.fail(new SyncStorageError()),
       })
 
-      const streamExit = yield* AppSync.stream(emptyRequest).pipe(
+      const streamExit = yield* syncStreamOnStorage(failingStorage, emptyRequest).pipe(
         Stream.runCollect,
-        Effect.provideService(SyncStorage, failingStorage),
         Effect.provideService(CurrentUser, currentUser),
         Effect.exit,
       )
@@ -407,7 +406,9 @@ layer(TestLayer)("Rowcast.stream", (it) => {
         openSyncStream({
           pageSize: 1,
           request: emptyRequest,
-          viewReaders: [() => Effect.succeed({ readers: [pagingReader], refusedKeys: [] })],
+          viewReaders: [{ readers: [pagingReader], refusedKeys: [] }],
+          syncStorage: yield* SyncStorage,
+          syncReactivity: yield* SyncReactivity,
         }),
       )
 
@@ -478,10 +479,12 @@ layer(TestLayer)("Rowcast.stream", (it) => {
           openSyncStream({
             pageSize: 100,
             request: emptyRequest,
-            viewReaders: [() => Effect.succeed({ readers: [gatedReader], refusedKeys: [] })],
+            viewReaders: [{ readers: [gatedReader], refusedKeys: [] }],
+            syncStorage: countingStorage,
+            syncReactivity: yield* SyncReactivity,
           }),
           (message) => Queue.offer(messages, message),
-        ).pipe(Effect.provideService(SyncStorage, countingStorage)),
+        ),
       )
 
       yield* Queue.take(messages)

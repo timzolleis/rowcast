@@ -5,9 +5,9 @@ import { AudienceDropped, AudienceRefused, RowsFrame, WritesFinished } from "../
 import type { SyncedRow, SyncMessage, SyncRequest } from "../sync-message.ts"
 import { firstSyncVersion } from "../sync-version.ts"
 import type { SyncVersion } from "../sync-version.ts"
-import { SyncStorage } from "./sync-storage.ts"
-import type { SyncStorageError } from "./sync-storage.ts"
-import { clientSyncKey, everyStreamSyncKey, SyncReactivity, viewAudienceSyncKey } from "./sync-reactivity.ts"
+import type { SyncStorage, SyncStorageError } from "./sync-storage.ts"
+import { clientSyncKey, everyStreamSyncKey, viewAudienceSyncKey } from "./sync-reactivity.ts"
+import type { SyncReactivity } from "./sync-reactivity.ts"
 
 export const messageBufferSize = 16
 
@@ -34,26 +34,20 @@ const readerViewAudience = (reader: ViewAudienceReader) => ({ view: reader.view,
 const readerSyncKey = (reader: ViewAudienceReader) =>
   viewAudienceSyncKey({ viewName: reader.view.name, audienceKey: reader.audience.key })
 
-export const openSyncStream = <Requirements>(input: {
+export const openSyncStream = (input: {
   readonly pageSize: number
-  readonly viewReaders: ReadonlyArray<
-    (watchedAudienceKeys: ReadonlyArray<string>) => Effect.Effect<ViewReaders, never, Requirements>
-  >
+  readonly viewReaders: ReadonlyArray<ViewReaders>
   readonly request: SyncRequest
-}): Stream.Stream<SyncMessage, never, Requirements | SyncStorage | SyncReactivity> =>
-  Stream.callback<SyncMessage, never, Requirements | SyncStorage | SyncReactivity>(
+  readonly syncStorage: SyncStorage["Service"]
+  readonly syncReactivity: SyncReactivity["Service"]
+}): Stream.Stream<SyncMessage> =>
+  Stream.callback<SyncMessage>(
     (messages: Queue.Queue<SyncMessage, Cause.Done>) =>
       Effect.gen(function* () {
-        const { pageSize, request } = input
-        const syncStorage = yield* SyncStorage
-        const syncReactivity = yield* SyncReactivity
+        const { pageSize, request, syncStorage, syncReactivity } = input
 
-        const resolvedViews = yield* Effect.forEach(input.viewReaders, (resolveReaders) =>
-          resolveReaders(request.watchedAudienceKeys),
-        )
-
-        const readers = resolvedViews.flatMap((viewReaders) => viewReaders.readers)
-        const refusedKeys = [...new Set(resolvedViews.flatMap((viewReaders) => viewReaders.refusedKeys))]
+        const readers = input.viewReaders.flatMap((viewReaders) => viewReaders.readers)
+        const refusedKeys = [...new Set(input.viewReaders.flatMap((viewReaders) => viewReaders.refusedKeys))]
         const readerPerSyncKey = HashMap.fromIterable(readers.map((reader) => [readerSyncKey(reader), reader] as const))
 
         const pendingReadChanges = yield* Queue.unbounded<(pending: PendingReads) => PendingReads>()

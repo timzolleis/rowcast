@@ -2,6 +2,7 @@ import { Context, Data, Effect, Layer, Option, Ref, Schema } from "effect"
 import { Audience } from "../../src/audience.ts"
 import { RowSelection } from "../../src/row-selection.ts"
 import { Rowcast } from "../../src/rowcast.ts"
+import { SyncServer } from "../../src/server/sync-server.ts"
 import { SyncedView } from "../../src/synced-view.ts"
 
 export class CurrentUser extends Context.Service<
@@ -58,6 +59,8 @@ export const Documents = SyncedView.make("Documents", {
 })
 
 export const AppSync = Rowcast.make("AppSync", { pageSize: 2 }).add(Notes).add(Documents)
+
+export class AppSyncServer extends SyncServer.Service<AppSyncServer>()("test/AppSyncServer", { sync: AppSync }) {}
 
 export type StoredNote = typeof Note.Type & { readonly organizationId: string }
 
@@ -165,4 +168,8 @@ export const DocumentsLayer = Documents.toLayer(
       changes: [],
     }
   }),
+)
+
+export const AppSyncServerLayer = AppSyncServer.layer.pipe(
+  Layer.provide(Layer.mergeAll(NotesLayer, DocumentsLayer, OrganizationAudienceLayer, BatchAudienceLayer)),
 )

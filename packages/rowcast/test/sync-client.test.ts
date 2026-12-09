@@ -15,16 +15,14 @@ import { WriteConfirmationMiddleware } from "../src/write-confirmation-middlewar
 import {
   AppStore,
   AppSync,
+  AppSyncServer,
+  AppSyncServerLayer,
   BatchAudience,
-  BatchAudienceLayer,
   CurrentUser,
   Documents,
-  DocumentsLayer,
   Notes,
-  NotesLayer,
   NoteWrittenEvent,
   OrganizationAudience,
-  OrganizationAudienceLayer,
 } from "./fixtures/notes-app.ts"
 
 class RenameRefused extends Schema.TaggedError<RenameRefused>()("RenameRefused", {}) {}
@@ -57,6 +55,7 @@ const AppRpcs = RpcGroup.make(RenameNote, RefuseRename, TouchNothing, ReadTraceI
 const AppRpcsLayer = AppRpcs.toLayer(
   Effect.gen(function* () {
     const appStore = yield* AppStore
+    const syncServer = yield* AppSyncServer
 
     return {
       RenameNote: ({ noteId, title }) =>
@@ -66,12 +65,12 @@ const AppRpcsLayer = AppRpcs.toLayer(
             { organizationId: "org_1", noteId, title: title.trim() },
           ])
 
-          yield* AppSync.publish(NoteWrittenEvent.make({ organizationId: "org_1", noteId }))
+          yield* syncServer.handleEvent(NoteWrittenEvent.make({ organizationId: "org_1", noteId }))
         }),
       RefuseRename: () => Effect.fail(new RenameRefused()),
       TouchNothing: () => Effect.void,
       ReadTraceId: () => Effect.orDie(Effect.map(Effect.currentSpan, (handlerSpan) => handlerSpan.traceId)),
-      AppSync: (request) => AppSync.stream(request),
+      AppSync: (request) => Stream.unwrap(syncServer.getSyncStream(request)),
     }
   }),
 )
@@ -96,10 +95,7 @@ const TestLayer = AppSyncClientLayer.pipe(
       SessionRpcLayer,
       WriteConfirmationMiddleware.layerRpc,
       WriteConfirmationMiddleware.layerRpcClient,
-      NotesLayer,
-      DocumentsLayer,
-      OrganizationAudienceLayer,
-      BatchAudienceLayer,
+      AppSyncServerLayer,
     ),
   ),
   Layer.provideMerge(PgSyncStorage.layer),
@@ -510,6 +506,7 @@ clientTest(
   "the tab that takes over keeps syncing the on-demand audience it watches",
   Effect.gen(function* () {
     const appStore = yield* AppStore
+    const syncServer = yield* AppSyncServer
     const streamOpenCount = yield* Ref.make(0)
     const leaderTab = yield* openTab({ browserName: "takeover-watch", streamOpenCount })
     const followerTab = yield* openTab({ browserName: "takeover-watch", streamOpenCount })
@@ -521,9 +518,9 @@ clientTest(
     yield* takeUntil(documentStates, (documents) => documents.length === 0)
     yield* leaderTab.closeTab
     yield* Ref.set(appStore.documents, [{ batchId: "batch_1", documentId: "document_1", text: "Invoice" }])
-    yield* AppSync.publish(
+    yield* syncServer.publishViewChanges([
       Documents.changed({ audience: BatchAudience.make({ batchId: "batch_1" }), ids: ["document_1"] }),
-    )
+    ])
 
     const seenStates = yield* takeUntil(documentStates, (documents) => documents.length === 1)
 

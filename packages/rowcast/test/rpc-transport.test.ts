@@ -12,12 +12,10 @@ import { WriteConfirmationMiddleware } from "../src/write-confirmation-middlewar
 import {
   AppStore,
   AppSync,
-  BatchAudienceLayer,
+  AppSyncServer,
+  AppSyncServerLayer,
   CurrentUser,
-  DocumentsLayer,
-  NotesLayer,
   NoteWrittenEvent,
-  OrganizationAudienceLayer,
 } from "./fixtures/notes-app.ts"
 
 class SessionRpc extends RpcMiddleware.Service<SessionRpc, { provides: CurrentUser }>()("test/SessionRpc") {}
@@ -44,6 +42,7 @@ const AppRpcs = RpcGroup.make(RenameNote, TouchNothing, AppSync.rpc)
 const AppRpcsLayer = AppRpcs.toLayer(
   Effect.gen(function* () {
     const appStore = yield* AppStore
+    const syncServer = yield* AppSyncServer
 
     return {
       RenameNote: ({ noteId, title }) =>
@@ -53,10 +52,10 @@ const AppRpcsLayer = AppRpcs.toLayer(
             { organizationId: "org_1", noteId, title },
           ])
 
-          yield* AppSync.publish(NoteWrittenEvent.make({ organizationId: "org_1", noteId }))
+          yield* syncServer.handleEvent(NoteWrittenEvent.make({ organizationId: "org_1", noteId }))
         }),
       TouchNothing: () => Effect.void,
-      AppSync: (request) => AppSync.stream(request),
+      AppSync: (request) => Stream.unwrap(syncServer.getSyncStream(request)),
     }
   }),
 )
@@ -68,10 +67,7 @@ const appRpcsLayerFromStorage = (storageLayer: Layer.Layer<SyncStorage, never, S
         SessionRpcLayer,
         WriteConfirmationMiddleware.layerRpc,
         WriteConfirmationMiddleware.layerRpcClient,
-        NotesLayer,
-        DocumentsLayer,
-        OrganizationAudienceLayer,
-        BatchAudienceLayer,
+        AppSyncServerLayer,
       ),
     ),
     Layer.provideMerge(storageLayer),
