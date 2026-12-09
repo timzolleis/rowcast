@@ -36,7 +36,7 @@ import {
   stateAfterMessage,
   watchedKeysInAllTabs,
 } from "./client-state.ts"
-import type { ClientState, ClientView, PendingWrite, RowsEdit } from "./client-state.ts"
+import type { ClientState, ClientView, PendingMutation, RowsEdit } from "./client-state.ts"
 import { SyncLeader } from "./sync-leader.ts"
 import { SyncRowStore } from "./sync-row-store.ts"
 import { FrameStored, LeaderStarted, MessageRelayed, TabMessage, TabStateChanged } from "./tab-message.ts"
@@ -410,10 +410,10 @@ const openSyncClient = (input: {
             }),
           )
 
-          const editedRowPerId = state.pendingWrites
-            .filter((pendingWrite) => pendingWrite.viewName === syncedView.name)
+          const editedRowPerId = state.pendingMutations
+            .filter((pendingMutation) => pendingMutation.viewName === syncedView.name)
             .reduce<ReadonlyMap<string, unknown>>(
-              (currentRowPerId, pendingWrite) => pendingWrite.editRows(audience.key, currentRowPerId),
+              (currentRowPerId, pendingMutation) => pendingMutation.editRows(audience.key, currentRowPerId),
               confirmedRowPerId,
             )
 
@@ -434,7 +434,7 @@ const openSyncClient = (input: {
           (first, second) =>
             Option.getOrUndefined(HashMap.get(first.confirmedRowsPerPairKey, watchedPairKey)) ===
               Option.getOrUndefined(HashMap.get(second.confirmedRowsPerPairKey, watchedPairKey)) &&
-            first.pendingWrites === second.pendingWrites &&
+            first.pendingMutations === second.pendingMutations &&
             first.refusedAudienceKeys === second.refusedAudienceKeys,
         ),
         Stream.mapEffect(rowsInState),
@@ -513,7 +513,7 @@ const openSyncClient = (input: {
             )
           }
 
-          const pendingWrite: PendingWrite = {
+          const pendingMutation: PendingMutation = {
             mutationId,
             viewName: syncedView.name,
             editRows,
@@ -523,7 +523,7 @@ const openSyncClient = (input: {
 
           yield* SubscriptionRef.update(stateRef, (state) => ({
             ...state,
-            pendingWrites: [...state.pendingWrites, pendingWrite],
+            pendingMutations: [...state.pendingMutations, pendingMutation],
           }))
 
           return yield* definition.send(actionInput).pipe(
@@ -531,7 +531,7 @@ const openSyncClient = (input: {
             Effect.onError(() =>
               SubscriptionRef.update(stateRef, (state) => ({
                 ...state,
-                pendingWrites: state.pendingWrites.filter((current) => current.mutationId !== mutationId),
+                pendingMutations: state.pendingMutations.filter((current) => current.mutationId !== mutationId),
               })),
             ),
           )

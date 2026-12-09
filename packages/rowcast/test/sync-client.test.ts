@@ -611,12 +611,12 @@ clientTest(
     const syncClient = yield* AppSyncClient
     const rpcClient = yield* AppRpcClient
 
-    const tracedWrite = syncClient.action(Notes, {
+    const tracedMutation = syncClient.action(Notes, {
       optimistic: (noteId: string, notes) => notes.update(noteId, (note) => ({ ...note, title: "Traced" })),
       send: () => Effect.all([Effect.currentSpan, rpcClient.ReadTraceId()]).pipe(Effect.withSpan("test.send")),
     })
 
-    const [sendSpan, serverTraceId] = yield* tracedWrite("note_1")
+    const [sendSpan, serverTraceId] = yield* tracedMutation("note_1")
 
     expect(Option.getOrUndefined(sendSpan.parent)).toMatchObject({
       name: "SyncClient.action",

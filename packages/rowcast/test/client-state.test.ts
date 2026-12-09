@@ -21,7 +21,7 @@ const movingDocumentState: ClientState = {
     [viewAudiencePair(documentsInBatch("watched")), storedRows(7)],
   ),
   watchedAudienceKeys: ["Batch:watched"],
-  pendingWrites: [
+  pendingMutations: [
     {
       mutationId: "write_1",
       viewName: "Documents",
@@ -41,18 +41,18 @@ const watchedBatchFrame = RowsFrame.make({
   settledMutationIds: ["write_1"],
 })
 
-const writeFinishedInBothBatches = MutationsApplied.make({
+const mutationAppliedInBothBatches = MutationsApplied.make({
   mutations: [
     { mutationId: "write_1", changedViewAudiences: [documentsInBatch("stored"), documentsInBatch("watched")] },
   ],
 })
 
 it("a write settles without a frame for a stored audience nobody watches", () => {
-  const finishedState = stateAfterMessage({ state: movingDocumentState, message: writeFinishedInBothBatches, views })
+  const finishedState = stateAfterMessage({ state: movingDocumentState, message: mutationAppliedInBothBatches, views })
   const confirmedState = stateAfterMessage({ state: finishedState, message: watchedBatchFrame, views })
 
-  expect(finishedState.pendingWrites.map(({ mutationId }) => mutationId)).toEqual(["write_1"])
-  expect(confirmedState.pendingWrites).toEqual([])
+  expect(finishedState.pendingMutations.map(({ mutationId }) => mutationId)).toEqual(["write_1"])
+  expect(confirmedState.pendingMutations).toEqual([])
 })
 
 it("a write waits for every audience it touched that is watched", () => {
@@ -61,10 +61,10 @@ it("a write waits for every audience it touched that is watched", () => {
     watchedAudienceKeys: ["Batch:watched", "Batch:stored"],
   }
 
-  const finishedState = stateAfterMessage({ state: bothWatchedState, message: writeFinishedInBothBatches, views })
+  const finishedState = stateAfterMessage({ state: bothWatchedState, message: mutationAppliedInBothBatches, views })
   const confirmedState = stateAfterMessage({ state: finishedState, message: watchedBatchFrame, views })
 
-  expect(confirmedState.pendingWrites.map(({ mutationId }) => mutationId)).toEqual(["write_1"])
+  expect(confirmedState.pendingMutations.map(({ mutationId }) => mutationId)).toEqual(["write_1"])
 })
 
 it("the request sends cursors only for audiences that are eager or watched", () => {
