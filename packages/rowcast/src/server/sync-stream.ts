@@ -24,10 +24,10 @@ export type ViewReaders = {
 
 type PendingReads = {
   readonly readers: ReadonlySet<ViewAudienceReader>
-  readonly finishedWrites: boolean
+  readonly appliedMutations: boolean
 }
 
-const noPendingReads: PendingReads = { readers: new Set(), finishedWrites: false }
+const noPendingReads: PendingReads = { readers: new Set(), appliedMutations: false }
 
 const readerViewAudience = (reader: ViewAudienceReader) => ({ view: reader.view, audience: reader.audience })
 
@@ -65,8 +65,8 @@ export const openSyncStream = (input: {
                 readers: new Set([...pending.readers, reader]),
               })),
             ),
-            registerPendingRead(clientSyncKey(request.clientId), (pending) => ({ ...pending, finishedWrites: true })),
-            registerPendingRead(everyStreamSyncKey, () => ({ readers: new Set(readers), finishedWrites: true })),
+            registerPendingRead(clientSyncKey(request.clientId), (pending) => ({ ...pending, appliedMutations: true })),
+            registerPendingRead(everyStreamSyncKey, () => ({ readers: new Set(readers), appliedMutations: true })),
           ]),
           (unregisters) => Effect.sync(() => unregisters.forEach((unregister) => unregister())),
         )
@@ -122,7 +122,7 @@ export const openSyncStream = (input: {
             const syncedRows = yield* reader.listRows(RowSelection.RowsWithIds({ ids: changedIds }))
             const listedIds = new Set(syncedRows.map(({ id }) => id))
 
-            const settledMutationIds = yield* syncStorage.listConfirmedWriteIds({
+            const settledMutationIds = yield* syncStorage.listSettledMutationIds({
               ...readerViewAudience(reader),
               clientId: request.clientId,
               cursor,
@@ -155,7 +155,7 @@ export const openSyncStream = (input: {
             const isLastPage = lastRow === undefined || syncedRows.length < pageSize
 
             const settledMutationIds = isLastPage
-              ? yield* syncStorage.listConfirmedWriteIds({
+              ? yield* syncStorage.listSettledMutationIds({
                   ...readerViewAudience(reader),
                   clientId: request.clientId,
                   cursor: firstSyncVersion,
@@ -213,19 +213,19 @@ export const openSyncStream = (input: {
           ({ viewName, audienceKey }) => !HashMap.has(readerPerSyncKey, viewAudienceSyncKey({ viewName, audienceKey })),
         )
 
-        const finishedWriteSequence = yield* Ref.make(yield* syncStorage.getFinishedWriteSequence(request.clientId))
+        const appliedMutationSequence = yield* Ref.make(yield* syncStorage.getAppliedMutationSequence(request.clientId))
 
-        const sendNewlyFinishedWrites = Effect.gen(function* () {
-          const newlyFinished = yield* syncStorage.listFinishedWritesAfter({
+        const sendNewlyAppliedMutations = Effect.gen(function* () {
+          const newlyFinished = yield* syncStorage.listAppliedMutationsAfter({
             clientId: request.clientId,
-            sequence: yield* Ref.get(finishedWriteSequence),
+            sequence: yield* Ref.get(appliedMutationSequence),
           })
 
-          yield* Ref.set(finishedWriteSequence, newlyFinished.sequence)
+          yield* Ref.set(appliedMutationSequence, newlyFinished.sequence)
 
-          if (newlyFinished.finishedWrites.length === 0) return
+          if (newlyFinished.appliedMutations.length === 0) return
 
-          yield* Queue.offer(messages, MutationsApplied.make({ mutations: newlyFinished.finishedWrites }))
+          yield* Queue.offer(messages, MutationsApplied.make({ mutations: newlyFinished.appliedMutations }))
         })
 
         const sendPendingReads = Effect.gen(function* () {
@@ -238,10 +238,10 @@ export const openSyncStream = (input: {
             { discard: true },
           )
 
-          if (pending.finishedWrites) yield* sendNewlyFinishedWrites
+          if (pending.appliedMutations) yield* sendNewlyAppliedMutations
         })
 
-        const finishedWrites = yield* syncStorage.listFinishedWrites({
+        const appliedMutations = yield* syncStorage.listAppliedMutations({
           clientId: request.clientId,
           mutationIds: request.unsettledMutationIds,
         })
@@ -251,7 +251,7 @@ export const openSyncStream = (input: {
           ...droppedCursors.map(({ viewName, audienceKey }): SyncMessage =>
             AudienceDropped.make({ viewName, audienceKey }),
           ),
-          ...(finishedWrites.length === 0 ? [] : [MutationsApplied.make({ mutations: finishedWrites })]),
+          ...(appliedMutations.length === 0 ? [] : [MutationsApplied.make({ mutations: appliedMutations })]),
         ])
 
         yield* Effect.forEach(readers, sendChangesAfterRequestCursor, { discard: true })

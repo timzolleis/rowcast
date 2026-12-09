@@ -44,7 +44,7 @@ const Service =
         ) {
           const clientMutation = yield* CurrentMutation
 
-          yield* syncStorage.recordChanges({ changes, clientMutation })
+          yield* syncStorage.appendChanges({ changes, clientMutation })
         })
 
         return serverService.of({

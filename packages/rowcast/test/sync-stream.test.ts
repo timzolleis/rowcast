@@ -308,8 +308,8 @@ layer(TestLayer)("SyncServer.getSyncStream", (it) => {
         Effect.provideService(CurrentMutation, Option.some({ clientId: "client_1", mutationId: "write_1" })),
       )
 
-      yield* syncStorage.recordFinishedWrite({ clientId: "client_1", mutationId: "write_1" })
-      yield* syncStorage.recordFinishedWrite({ clientId: "client_1", mutationId: "write_2" })
+      yield* syncStorage.insertAppliedMutation({ clientId: "client_1", mutationId: "write_1" })
+      yield* syncStorage.insertAppliedMutation({ clientId: "client_1", mutationId: "write_2" })
 
       const messages = yield* firstMessages(
         { ...emptyRequest, unsettledMutationIds: ["write_1", "write_2", "write_3"] },
@@ -335,7 +335,7 @@ layer(TestLayer)("SyncServer.getSyncStream", (it) => {
 
       const failingStorage = SyncStorage.of({
         ...syncStorage,
-        getFinishedWriteSequence: () => Effect.fail(new SyncStorageError()),
+        getAppliedMutationSequence: () => Effect.fail(new SyncStorageError()),
       })
 
       const streamExit = yield* syncStreamOnStorage(failingStorage, emptyRequest).pipe(
@@ -457,7 +457,7 @@ layer(TestLayer)("SyncServer.getSyncStream", (it) => {
       }
 
       const recordNoteChange = (noteId: string) =>
-        syncStorage.recordChanges({
+        syncStorage.appendChanges({
           changes: [{ view: { name: "Notes" }, audience: { key: "Organization:org_1" }, ids: [noteId] }],
           clientMutation: Option.none(),
         })

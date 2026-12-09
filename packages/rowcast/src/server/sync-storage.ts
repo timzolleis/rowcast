@@ -13,7 +13,7 @@ export type RowVersion = { readonly rowId: string; readonly version: SyncVersion
 
 export type ClientMutation = { readonly clientId: string; readonly mutationId: string }
 
-export type FinishedWrite = {
+export type AppliedMutation = {
   readonly mutationId: string
   readonly changedViewAudiences: ReadonlyArray<{ readonly viewName: string; readonly audienceKey: string }>
 }
@@ -38,7 +38,7 @@ export class SyncStorageError extends Schema.TaggedError<SyncStorageError>()(
 export class SyncStorage extends Context.Service<
   SyncStorage,
   {
-    recordChanges(input: {
+    appendChanges(input: {
       readonly changes: ReadonlyArray<ViewChange>
       readonly clientMutation: Option.Option<ClientMutation>
     }): Effect.Effect<void, SyncStorageError>
@@ -48,22 +48,23 @@ export class SyncStorage extends Context.Service<
     ): Effect.Effect<ReadonlyArray<RowVersion>, SyncStorageError>
     getLatestVersion(viewAudience: ViewAudience): Effect.Effect<SyncVersion, SyncStorageError>
     getPurgedVersion(viewAudience: ViewAudience): Effect.Effect<SyncVersion, SyncStorageError>
-    listConfirmedWriteIds(
+    listSettledMutationIds(
       input: ViewAudience & {
         readonly clientId: string
         readonly cursor: SyncVersion
         readonly frameCursor: SyncVersion
       },
     ): Effect.Effect<ReadonlyArray<string>, SyncStorageError>
-    recordFinishedWrite(clientMutation: ClientMutation): Effect.Effect<void, SyncStorageError>
-    listFinishedWrites(input: {
+    /** Records that a mutation's handler succeeded. Idempotent: inserting the same mutation twice records it once. */
+    insertAppliedMutation(clientMutation: ClientMutation): Effect.Effect<void, SyncStorageError>
+    listAppliedMutations(input: {
       readonly clientId: string
       readonly mutationIds: ReadonlyArray<string>
-    }): Effect.Effect<ReadonlyArray<FinishedWrite>, SyncStorageError>
-    getFinishedWriteSequence(clientId: string): Effect.Effect<number, SyncStorageError>
-    listFinishedWritesAfter(input: { readonly clientId: string; readonly sequence: number }): Effect.Effect<
+    }): Effect.Effect<ReadonlyArray<AppliedMutation>, SyncStorageError>
+    getAppliedMutationSequence(clientId: string): Effect.Effect<number, SyncStorageError>
+    listAppliedMutationsAfter(input: { readonly clientId: string; readonly sequence: number }): Effect.Effect<
       {
-        readonly finishedWrites: ReadonlyArray<FinishedWrite>
+        readonly appliedMutations: ReadonlyArray<AppliedMutation>
         readonly sequence: number
       },
       SyncStorageError

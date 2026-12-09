@@ -67,7 +67,7 @@ const writeNote = (writeIndex: number) =>
         Effect.gen(function* () {
           yield* sql`update notes set revision = revision + 1 where id = ${noteId}`
 
-          yield* syncStorage.recordChanges({
+          yield* syncStorage.appendChanges({
             changes: [{ ...notesForOrganizationOne, ids: [noteId] }],
             clientMutation: Option.none(),
           })

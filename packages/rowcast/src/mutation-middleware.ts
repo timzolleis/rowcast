@@ -33,7 +33,7 @@ const layerRpc = Layer.effect(
         onSome: (clientMutation) =>
           handler.pipe(
             Effect.provideService(CurrentMutation, Option.some(clientMutation)),
-            Effect.tap(() => syncStorage.recordFinishedWrite(clientMutation)),
+            Effect.tap(() => syncStorage.insertAppliedMutation(clientMutation)),
           ),
       }),
     )
@@ -65,7 +65,7 @@ const layerHttpApi = Layer.effect(
           onSome: (clientMutation) =>
             handler.pipe(
               Effect.provideService(CurrentMutation, Option.some(clientMutation)),
-              Effect.tap(() => syncStorage.recordFinishedWrite(clientMutation)),
+              Effect.tap(() => syncStorage.insertAppliedMutation(clientMutation)),
             ),
         }),
       ),

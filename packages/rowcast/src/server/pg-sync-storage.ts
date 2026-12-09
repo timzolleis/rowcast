@@ -50,7 +50,7 @@ const tableNames = (options?: PgSyncStorageOptions) => {
     versionCounters: `${prefix}_version_counters`,
     rowVersions: `${prefix}_row_versions`,
     writeRows: `${prefix}_write_rows`,
-    finishedWrites: `${prefix}_finished_writes`,
+    appliedMutations: `${prefix}_finished_writes`,
   }
 }
 
@@ -101,7 +101,7 @@ const migrations = (options?: PgSyncStorageOptions) => {
         primary key (client_id, write_id, view_name, audience_key, row_id)
       )`
 
-      yield* sql`create table if not exists ${sql(tables.finishedWrites)} (
+      yield* sql`create table if not exists ${sql(tables.appliedMutations)} (
         sequence bigserial not null,
         client_id text not null,
         write_id text not null,
@@ -135,7 +135,7 @@ const makeStorage = (options?: PgSyncStorageOptions) =>
     const versionCountersTable = sql(tables.versionCounters)
     const rowVersionsTable = sql(tables.rowVersions)
     const writeRowsTable = sql(tables.writeRows)
-    const finishedWritesTable = sql(tables.finishedWrites)
+    const finishedWritesTable = sql(tables.appliedMutations)
 
     const raiseLatestVersion = SqlSchema.findOne({
       Request: Schema.Struct({ ...ViewAudienceKeyRecord.fields, rowCount: Schema.Number }),
@@ -169,7 +169,7 @@ const makeStorage = (options?: PgSyncStorageOptions) =>
         limit ${input.limit}`,
     })
 
-    const findFinishedWritesAfter = SqlSchema.findAll({
+    const findAppliedMutationsAfter = SqlSchema.findAll({
       Request: Schema.Struct({ clientId: Schema.String, sequence: Schema.Number }),
       Result: Schema.Struct({ mutationId: Schema.String, sequence: Schema.NumberFromString }),
       execute: (input) => sql`
@@ -178,7 +178,7 @@ const makeStorage = (options?: PgSyncStorageOptions) =>
         order by ${finishedWritesTable}.sequence`,
     })
 
-    const findNewestFinishedWriteSequence = SqlSchema.findOne({
+    const findNewestAppliedMutationSequence = SqlSchema.findOne({
       Request: Schema.String,
       Result: Schema.Struct({ sequence: Schema.NumberFromString }),
       execute: (clientId) => sql`
@@ -275,13 +275,16 @@ const makeStorage = (options?: PgSyncStorageOptions) =>
         write_id: input.mutationId,
       }))
 
-    const finishedWritesWithIds = (input: { readonly clientId: string; readonly mutationIds: ReadonlyArray<string> }) =>
+    const appliedMutationsWithIds = (input: {
+      readonly clientId: string
+      readonly mutationIds: ReadonlyArray<string>
+    }) =>
       Effect.gen(function* () {
         const { clientId, mutationIds } = input
 
         if (!Array.isReadonlyArrayNonEmpty(mutationIds)) return []
 
-        const finishedWrites = yield* sql<{ readonly mutationId: string }>`
+        const appliedMutations = yield* sql<{ readonly mutationId: string }>`
           select write_id as "mutationId" from ${finishedWritesTable}
           where client_id = ${clientId} and write_id in ${sql.in(mutationIds)}
           order by sequence`
@@ -296,7 +299,7 @@ const makeStorage = (options?: PgSyncStorageOptions) =>
           where client_id = ${clientId} and write_id in ${sql.in(mutationIds)}
           order by "viewName", "audienceKey"`
 
-        return finishedWrites.map(({ mutationId }) => ({
+        return appliedMutations.map(({ mutationId }) => ({
           mutationId,
           changedViewAudiences: changedViewAudiences
             .filter((changedViewAudience) => changedViewAudience.mutationId === mutationId)
@@ -305,7 +308,7 @@ const makeStorage = (options?: PgSyncStorageOptions) =>
       }).pipe(SyncStorageError.refail)
 
     return SyncStorage.of({
-      recordChanges: Effect.fn("PgSyncStorage.recordChanges")(function* ({ changes, clientMutation }) {
+      appendChanges: Effect.fn("PgSyncStorage.appendChanges")(function* ({ changes, clientMutation }) {
         const clientId = Option.getOrNull(Option.map(clientMutation, (write) => write.clientId))
         const mutationId = Option.getOrNull(Option.map(clientMutation, (write) => write.mutationId))
 
@@ -362,7 +365,7 @@ const makeStorage = (options?: PgSyncStorageOptions) =>
           onSome: ({ purgedVersion }) => purgedVersion,
         })
       }),
-      listConfirmedWriteIds: Effect.fn("PgSyncStorage.listConfirmedWriteIds")(function* (input) {
+      listSettledMutationIds: Effect.fn("PgSyncStorage.listSettledMutationIds")(function* (input) {
         const confirmedWrites = yield* sql<{ readonly mutationId: string }>`
           select write_rows.write_id as "mutationId"
           from ${writeRowsTable} write_rows
@@ -379,7 +382,7 @@ const makeStorage = (options?: PgSyncStorageOptions) =>
 
         return confirmedWrites.map(({ mutationId }) => mutationId)
       }),
-      recordFinishedWrite: Effect.fn("PgSyncStorage.recordFinishedWrite")(function* (clientMutation) {
+      insertAppliedMutation: Effect.fn("PgSyncStorage.insertAppliedMutation")(function* (clientMutation) {
         const finishedAt = DateTime.toDateUtc(yield* DateTime.now)
 
         yield* sql
@@ -396,17 +399,20 @@ const makeStorage = (options?: PgSyncStorageOptions) =>
 
         yield* sql.afterCommit(syncReactivity.invalidate([clientSyncKey(clientMutation.clientId)]))
       }),
-      listFinishedWrites: Effect.fn("PgSyncStorage.listFinishedWrites")(finishedWritesWithIds),
-      getFinishedWriteSequence: Effect.fn("PgSyncStorage.getFinishedWriteSequence")(function* (clientId) {
-        const newest = yield* findNewestFinishedWriteSequence(clientId).pipe(SyncStorageError.refail)
+      listAppliedMutations: Effect.fn("PgSyncStorage.listAppliedMutations")(appliedMutationsWithIds),
+      getAppliedMutationSequence: Effect.fn("PgSyncStorage.getAppliedMutationSequence")(function* (clientId) {
+        const newest = yield* findNewestAppliedMutationSequence(clientId).pipe(SyncStorageError.refail)
 
         return newest.sequence
       }),
-      listFinishedWritesAfter: Effect.fn("PgSyncStorage.listFinishedWritesAfter")(function* ({ clientId, sequence }) {
-        const newlyFinished = yield* findFinishedWritesAfter({ clientId, sequence }).pipe(SyncStorageError.refail)
+      listAppliedMutationsAfter: Effect.fn("PgSyncStorage.listAppliedMutationsAfter")(function* ({
+        clientId,
+        sequence,
+      }) {
+        const newlyFinished = yield* findAppliedMutationsAfter({ clientId, sequence }).pipe(SyncStorageError.refail)
 
         return {
-          finishedWrites: yield* finishedWritesWithIds({
+          appliedMutations: yield* appliedMutationsWithIds({
             clientId,
             mutationIds: newlyFinished.map(({ mutationId }) => mutationId),
           }),

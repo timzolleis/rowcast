@@ -156,10 +156,10 @@ layer(TestLayer)("Rowcast over Effect RPC", (it) => {
 
       yield* rpcClient.RenameNote({ noteId: "note_1", title: "Renamed" })
 
-      const [finishedWrites] = yield* sql<{ readonly count: number }>`
+      const [appliedMutations] = yield* sql<{ readonly count: number }>`
         select count(*)::int as "count" from sync_finished_writes`.pipe(Effect.orDie)
 
-      expect(finishedWrites?.count).toBe(0)
+      expect(appliedMutations?.count).toBe(0)
     }).pipe(Effect.scoped),
   )
 })

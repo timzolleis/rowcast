@@ -93,7 +93,7 @@ layer(TestLayer)("SyncServer publishing", (it) => {
         .handleEvent(NoteWrittenEvent.make({ organizationId: "org_1", noteId: "note_7" }))
         .pipe(Effect.provideService(CurrentMutation, Option.some({ clientId: "client_1", mutationId: "write_1" })))
 
-      const settledMutationIds = yield* syncStorage.listConfirmedWriteIds({
+      const settledMutationIds = yield* syncStorage.listSettledMutationIds({
         view: Notes,
         audience: organizationOne,
         clientId: "client_1",
