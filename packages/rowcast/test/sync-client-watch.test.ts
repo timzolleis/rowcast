@@ -117,7 +117,7 @@ it.live("a row arrives in its JSON form and is watched in its decoded form", () 
       resets: true,
       changed: [{ id: "meeting_1", row: { meetingId: "meeting_1", startsAt: "2026-01-01T09:00:00.000Z" } }],
       removedIds: [],
-      confirmedWriteIds: [],
+      settledMutationIds: [],
     })
 
     const clientContext = yield* Layer.build(

@@ -17,7 +17,7 @@ export { SyncLeader } from "./client/sync-leader.ts"
 
 export { SyncRowStore } from "./client/sync-row-store.ts"
 
-export { CurrentClientWrite } from "./current-client-write.ts"
+export { CurrentMutation } from "./current-mutation.ts"
 
 export { RowSelection } from "./row-selection.ts"
 
@@ -31,6 +31,10 @@ export type { PgSyncStorageOptions } from "./server/pg-sync-storage.ts"
 
 export { SyncMaintenance } from "./server/sync-maintenance.ts"
 
+export { SyncServer } from "./server/sync-server.ts"
+
+export type { SyncServerService } from "./server/sync-server.ts"
+
 export { SyncStorage, SyncStorageError } from "./server/sync-storage.ts"
 
 export { SyncReactivity } from "./server/sync-reactivity.ts"
@@ -41,11 +45,11 @@ export {
   RowsFrame,
   SyncMessage,
   SyncRequest,
-  WritesFinished,
+  MutationsApplied,
 } from "./sync-message.ts"
 
 export { SyncVersion } from "./sync-version.ts"
 
 export { SyncedView, ViewChange } from "./synced-view.ts"
 
-export { WriteConfirmationMiddleware } from "./write-confirmation-middleware.ts"
+export { MutationMiddleware } from "./mutation-middleware.ts"

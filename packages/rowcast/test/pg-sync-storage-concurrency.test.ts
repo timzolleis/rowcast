@@ -67,9 +67,9 @@ const writeNote = (writeIndex: number) =>
         Effect.gen(function* () {
           yield* sql`update notes set revision = revision + 1 where id = ${noteId}`
 
-          yield* syncStorage.recordChanges({
+          yield* syncStorage.appendChanges({
             changes: [{ ...notesForOrganizationOne, ids: [noteId] }],
-            clientWrite: Option.none(),
+            clientMutation: Option.none(),
           })
 
           yield* sql`select pg_sleep(${((writeIndex * 13) % 25) / 1000})`

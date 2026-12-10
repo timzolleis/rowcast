@@ -152,20 +152,47 @@ export const NotesLayer = Notes.toLayer(
 - A row that moves returns both audiences.
 - A deleted row is one that `list` no longer returns.
 
-### 7. Mount it on your transport
+### 7. Build the server
+
+Declare the server once, next to your other services. Its layer resolves your views and audiences once, when it is built:
+
+```ts
+export class AppSyncServer extends SyncServer.Service<AppSyncServer>()("app/AppSyncServer", { sync: AppSync }) {}
+
+const AppSyncServerLayer = AppSyncServer.layer.pipe(
+  Layer.provide(Layer.mergeAll(NotesLayer, DocumentsLayer, OrganizationAudienceLayer, BatchAudienceLayer)),
+  Layer.provide(SyncStorageLayer),
+)
+```
+
+| Method                                   | Is                                                                                     |
+| ---------------------------------------- | -------------------------------------------------------------------------------------- |
+| `syncServer.handleEvent(event)`          | records the changes your views route from the event                                    |
+| `syncServer.publishViewChanges(changes)` | records changes without an event                                                       |
+| `syncServer.getSyncStream(request)`      | the stream for one client, needing your audiences' requirements, such as `CurrentUser` |
+
+`SyncStorageLayer` is step 9; it gives the server both `SyncStorage` and `SyncReactivity`. Handlers take the server when they are built, so their requirements show only what each request needs.
+
+### 8. Mount it on your transport
 
 Effect RPC:
 
 ```ts
 const AppRpcs = RpcGroup.make(RenameNote, DeleteNote, AppSync.rpc)
   .middleware(SessionMiddleware)
-  .middleware(WriteConfirmationMiddleware.Rpc)
+  .middleware(MutationMiddleware.Rpc)
 
-const AppRpcsLayer = AppRpcs.toLayer({
-  RenameNote: renameNote,
-  DeleteNote: deleteNote,
-  AppSync: AppSync.stream,
-}).pipe(Layer.provide(WriteConfirmationMiddleware.layerRpc))
+const AppRpcsLayer = AppRpcs.toLayer(
+  Effect.gen(function* () {
+    const syncServer = yield* AppSyncServer
+
+    return {
+      RenameNote: renameNote,
+      DeleteNote: deleteNote,
+      AppSync: (request) => Stream.unwrap(syncServer.getSyncStream(request)),
+    }
+  }),
+).pipe(Layer.provide(MutationMiddleware.layerRpc))
 ```
 
 HttpApi with SSE:
@@ -175,34 +202,34 @@ const NotesGroup = HttpApiGroup.make("notes")
   .add(RenameNote)
   .add(AppSync.endpoint("/sync"))
   .middleware(SessionMiddleware)
-  .middleware(WriteConfirmationMiddleware.HttpApi)
+  .middleware(MutationMiddleware.HttpApi)
 
-handlers.handle("AppSync", AppSync.handleEndpoint)
+handlers.handle("AppSync", ({ payload }) => syncServer.getSyncStream(payload))
 
-const NotesGroupLayer = handlers.pipe(Layer.provide(WriteConfirmationMiddleware.layerHttpApi))
+const NotesGroupLayer = handlers.pipe(Layer.provide(MutationMiddleware.layerHttpApi))
 ```
 
-`WriteConfirmationMiddleware` ties each write to the client that made it, so that client's optimistic rows get confirmed. Like every Effect middleware it is a definition you add to the group and a layer you provide.
+`MutationMiddleware` ties each mutation to the client that sent it, so that client's optimistic rows settle. Like every Effect middleware it is a definition you add to the group and a layer you provide.
 
-| Helper                             | Is                       | Use                                |
-| ---------------------------------- | ------------------------ | ---------------------------------- |
-| `AppSync.stream(request)`          | a `Stream`               | any transport, and the RPC handler |
-| `AppSync.rpc`                      | a streaming `Rpc`        | add to an `RpcGroup`               |
-| `AppSync.endpoint(path, options?)` | an SSE `HttpApiEndpoint` | add to an `HttpApiGroup`           |
-| `AppSync.handleEndpoint`           | that endpoint's handler  | pass to `handlers.handle`          |
+A mutation here is one write a client sends, with an id (`x-rowcast-client-id`, `x-rowcast-mutation-id`). The middleware puts it in `CurrentMutation` for the handler, and changes published inside it are tied to it. It is not Effect's `Reactivity.mutation`, which invalidates query keys in one process after an effect runs.
+
+| Helper                             | Is                       | Use                      |
+| ---------------------------------- | ------------------------ | ------------------------ |
+| `AppSync.rpc`                      | a streaming `Rpc`        | add to an `RpcGroup`     |
+| `AppSync.endpoint(path, options?)` | an SSE `HttpApiEndpoint` | add to an `HttpApiGroup` |
 
 An `HttpApi` middleware applies to the endpoints added before it, so add it after the last `.add`.
 
 The SSE endpoint writes a keep-alive comment every 15 seconds, so proxies keep an idle stream open. `AppSync.endpoint("/sync", { keepAlive: "30 seconds" })` changes it.
 
-`WriteConfirmationMiddleware` fails a write with `SyncStorageError` when it cannot record that the write finished. The write itself is already committed then, so do not send it again unless it is safe to repeat; it is in each RPC's and endpoint's errors.
+`MutationMiddleware` fails a mutation with `SyncStorageError` when it cannot record that the mutation was applied. The write itself is already committed then, so do not send it again unless it is safe to repeat; it is in each RPC's and endpoint's errors.
 
-### 8. Tell sync about your writes
+### 9. Tell sync about your writes
 
 Give it storage, once:
 
 ```ts
-const SyncStorageLayer = PgSyncStorage.layer.pipe(Layer.provide(SyncReactivity.layerMemory))
+const SyncStorageLayer = PgSyncStorage.layer.pipe(Layer.provideMerge(SyncReactivity.layerMemory))
 ```
 
 It uses your `SqlClient`, so it joins your transactions. `SyncReactivity` tells open streams that something changed. It is Effect's `Reactivity` (`effect/reactivity`), a private instance under rowcast's own tag, so your app's `Reactivity` is untouched; the memory layer is for one server process.
@@ -210,14 +237,17 @@ It uses your `SqlClient`, so it joins your transactions. `SyncReactivity` tells 
 - `PgSyncStorage.layer` runs its migrations, then serves. Its tables are `sync_*`, its migration history `sync_migrations`. `layerPrefixed({ prefix: "rowcast" })` names them `rowcast_*` instead.
 - To migrate in a deploy step with an owner role: `PgSyncStorage.layerMigrations(options)` there, `PgSyncStorage.layerStorage(options)` in the server.
 - It ignores your `SqlClient`'s name transforms.
-- A database error fails with `SyncStorageError`. In `publish` it fails your transaction, so you can retry it. Its `cause` holds the database error on the server; it is not sent to clients.
+- A database error fails with `SyncStorageError`. In `handleEvent` and `publishViewChanges` it fails your transaction, so you can retry it. Its `cause` holds the database error on the server; it is not sent to clients.
 
 With several server processes, invalidate across them through Postgres `LISTEN`/`NOTIFY` instead:
 
 ```ts
 import { PgSyncReactivity } from "@rowcast/core/sql-pg"
 
-const SyncStorageLayer = PgSyncStorage.layer.pipe(Layer.provide(PgSyncReactivity.layer), Layer.provide(PgClientLayer))
+const SyncStorageLayer = PgSyncStorage.layer.pipe(
+  Layer.provideMerge(PgSyncReactivity.layer),
+  Layer.provide(PgClientLayer),
+)
 ```
 
 - Each process holds one `LISTEN` connection. The layer is ready once it listens, or after 5 seconds without Postgres; it keeps trying, and invalidates every open stream when it connects.
@@ -238,15 +268,19 @@ const SyncMaintenanceLayer = SyncMaintenance.layer({ keepRecordsFor: "30 days" }
 Then hand it your events where you already append them, once:
 
 ```ts
-const DomainEventsLayer = DomainEvents.layer({ onAppend: [AppSync.publish] })
+const DomainEventsLayer = Layer.unwrap(
+  Effect.map(Effect.service(AppSyncServer), (syncServer) => DomainEvents.layer({ onAppend: [syncServer.handleEvent] })),
+)
 ```
+
+An event no view routes records nothing. Inside the write's transaction, the changes commit or roll back with it.
 
 That is all. Use cases and repositories never import the library.
 
 No events in your app? Publish the change itself after the write:
 
 ```ts
-yield * AppSync.publish(Notes.changed({ audience, ids: [noteId] }))
+yield * syncServer.publishViewChanges([Notes.changed({ audience, ids: [noteId] })])
 ```
 
 ## Client
@@ -261,13 +295,13 @@ export class AppSyncClient extends SyncClient.Service<AppSyncClient>()("AppSyncC
 const AppSyncClientLayer = AppSyncClient.layerRpc(AppRpcs)
 ```
 
-`layerRpc` needs the RPC protocol you already provide to your own RPC client. It does not compile unless the group contains `AppSync.rpc` and every RPC in it has `WriteConfirmationMiddleware.Rpc`.
+`layerRpc` needs the RPC protocol you already provide to your own RPC client. It does not compile unless the group contains `AppSync.rpc` and every RPC in it has `MutationMiddleware.Rpc`.
 
 Your own RPC client, the one your actions send with, needs the client half of that middleware. Effect refuses to build it without:
 
 ```ts
 const AppRpcClientLayer = Layer.effect(AppRpcClient, RpcClient.make(AppRpcs)).pipe(
-  Layer.provide(WriteConfirmationMiddleware.layerRpcClient),
+  Layer.provide(MutationMiddleware.layerRpcClient),
 )
 ```
 
@@ -277,11 +311,11 @@ With an `HttpApi` instead:
 const AppSyncClientLayer = AppSyncClient.layerHttpApi(AppApi)
 
 const AppApiClientLayer = Layer.effect(AppApiClient, HttpApiClient.make(AppApi)).pipe(
-  Layer.provide(WriteConfirmationMiddleware.layerHttpApiClient),
+  Layer.provide(MutationMiddleware.layerHttpApiClient),
 )
 ```
 
-It needs your `HttpClient`, and does not compile unless a group contains `AppSync.endpoint` and every endpoint has `WriteConfirmationMiddleware.HttpApi`.
+It needs your `HttpClient`, and does not compile unless a group contains `AppSync.endpoint` and every endpoint has `MutationMiddleware.HttpApi`.
 
 - `layer(openStream)` takes any function from a request to a stream of messages, for another transport or for tests.
 
@@ -331,7 +365,7 @@ const renameNote = syncClient.action(Notes, {
 })
 ```
 
-Each write gets an id. The optimistic row stays until the stream says that write is in, or `send` fails or is interrupted.
+Each action is a mutation with its own id. The optimistic row stays until the stream says that mutation is applied and settled, or `send` fails or is interrupted.
 
 Each call runs in a span, `SyncClient.action`, with `send` inside it. Effect's RPC and HTTP clients send the trace to the server, so one trace runs from the optimistic row to the server's write. The IndexedDB store's reads and writes have spans too (`IndexedDbSyncRowStore.*`).
 
@@ -435,7 +469,7 @@ Not built: plain React.
 - A stream holds at most 16 frames its client has not read, each at most `pageSize` rows (500 by default); then it stops reading until the client catches up.
 - Changes that arrive while a stream reads cause one more read, however many there were.
 - A database error ends the stream, logged as a warning; the client reconnects.
-- A write carries an id from the client; the stream confirms it in the same frame as its rows.
+- A mutation carries an id from the client; the stream settles it in the same frame as its rows.
 - Watching a new audience restarts the stream: at once for the first, batched for the next ones.
 
 ## Status
@@ -444,23 +478,24 @@ Built and tested (`packages/rowcast/src`):
 
 - `Audience.Service`, with `make` and `toLayer` (steps 2 and 5). A key with a number and a `DateTimeUtc` field round-trips through its key text; a key field named `key` or `audienceName` fails to compile and throws at definition.
 - `SyncedView.make`, with `toLayer`, `changedOn` and `changed` (steps 3 and 6).
-- `Rowcast.make(...).add(...)` and `publish` (steps 4 and 8).
-- `AppSync.stream(request)` (step 7): first load in pages, changes after a cursor, removed rows, write confirmations in the frame, watched audiences, refused and dropped audiences. A client that stops reading stops the reads once the buffer is full; a burst of changes during a read causes one more read and loses none; a storage error ends the stream.
-- `SyncStorage`, the storage port, and `PgSyncStorage`, its Postgres adapter: versions assigned after commit, write confirmations, leftovers, retention, versions and finished writes from 10 up in number order. Migrations: the first creates the `sync_*` tables; a prefix and a client with name transforms keep their own tables and columns. A storage error fails `publish` and a write's confirmation with `SyncStorageError`.
+- `Rowcast.make(...).add(...)` (step 4).
+- `SyncServer.Service` (step 7), built once: its layer resolves the views and audiences, and handlers take it at build. `handleEvent` records the changes a view routes from an event and nothing for an event no view routes; `publishViewChanges` records changes without an event; a change published during a client's mutation settles it; a change published in a transaction that rolls back is not recorded; a storage error fails both with `SyncStorageError`.
+- `syncServer.getSyncStream(request)`: first load in pages, changes after a cursor, removed rows, settled mutations in the frame, watched audiences, refused and dropped audiences. A client that stops reading stops the reads once the buffer is full; a burst of changes during a read causes one more read and loses none; a storage error ends the stream.
+- `SyncStorage`, the storage port, and `PgSyncStorage`, its Postgres adapter: versions assigned after commit, settled mutations, leftovers, retention, versions and applied mutations from 10 up in number order. Migrations: they create the `sync_*` tables, and a database from before the rename keeps its applied mutations; a prefix and a client with name transforms keep their own tables and columns. A storage error fails publishing and a mutation's middleware with `SyncStorageError`.
 - `SyncMaintenance`: numbers leftover changes and deletes old records on a schedule, and keeps running after a failed run. A cursor older than the deleted versions, or newer than the server's newest version, gets a first load.
 - `SyncReactivity`, Effect's `Reactivity` under rowcast's own tag, which tells open streams to read again, with an in-memory layer for one server process. A stream registers one key per view and audience it reads, one for its client and one for every stream; an invalidation runs only the streams that registered its key.
 - `PgSyncReactivity.layer` (`@rowcast/core/sql-pg`): `SyncReactivity` across server processes through Postgres `LISTEN`/`NOTIFY`. Tested against a real Postgres with two `PgClient`s as two servers: an invalidation reaches the other server, through `invalidate`, `invalidateUnsafe` and `mutation`, the invalidating server's own handler runs once, a key list above the 8000-byte payload limit arrives complete over several notifications, and after its `LISTEN` connection is terminated a server reconnects and invalidates every stream. Like the concurrency test, skipped unless `SYNC_TEST_POSTGRES_URL` is set.
-- `AppSync.rpc`, and `WriteConfirmationMiddleware` for RPC on both sides, tested end to end in process: a write over RPC is confirmed on the same client's stream, and a write that changes nothing is reported as finished.
+- `AppSync.rpc`, and `MutationMiddleware` for RPC on both sides, tested end to end in process: a mutation over RPC settles on the same client's stream, and a mutation that changes nothing is reported as applied.
 - `SyncClient.Service`, with `watch` and `action` (client steps 1 to 3), tested against the server over an in-process RPC client: rows follow writes, an optimistic row shows at once and gives way to the server's row, a failed send removes it, a write that changes nothing removes it, watching an on-demand audience loads it, a refused audience fails the watch, an action's span is the parent of its send and the server handles the write in the same trace, and a client starts and writes without `crypto.randomUUID` (a page served over plain HTTP): its ids come from `getRandomValues`.
 - `SyncRowStore`, the client's row store port, with a memory layer and an IndexedDB layer: a client that starts again shows the stored rows, keeps its client id and asks for changes after its cursor. The IndexedDB layer is tested against `fake-indexeddb`, and in Chromium by the browser examples.
 - `SyncLeader.layerBrowser`: tabs share one stream through Web Locks, a `BroadcastChannel` and the shared store. Tested with two clients in one process, on Node's own Web Locks and `BroadcastChannel`, and in Chromium by the browser examples: one stream for two tabs, a watch and an action in the second tab, and takeover when the first tab closes. In Node, with page events dispatched by the test: the tab that holds the stream gives it up on `pagehide` and the other tab takes over, it leads again after `pageshow`, and a `freeze` releases the leader lock before the event's microtasks end, that is before the page freezes.
 - The whole path over real HTTP: `examples/notes` has a test with two clients against one server.
-- `AppSync.endpoint(path)`, `AppSync.handleEndpoint`, `WriteConfirmationMiddleware.HttpApi` on both sides and `SyncClient.layerHttpApi`, tested over real HTTP with SSE: an action shows its optimistic row, then the server's row, and a row with a `DateTimeUtc` field arrives as a `DateTime`. The endpoint's keep-alive is 15 seconds unless given.
+- `AppSync.endpoint(path)`, a handler on `syncServer.getSyncStream`, `MutationMiddleware.HttpApi` on both sides and `SyncClient.layerHttpApi`, tested over real HTTP with SSE: an action shows its optimistic row, then the server's row, and a row with a `DateTimeUtc` field arrives as a `DateTime`. The endpoint's keep-alive is 15 seconds unless given.
 - `syncClient.watchChanges`, `@rowcast/core/tanstack-db` (`syncedCollectionOptions`, `syncedAction`) and `@rowcast/core/effect-ui` (`SyncedQuery.Service`), each tested in Node against a client fed with hand-made frames: first load, later changes, an optimistic row, a refused audience, and an on-demand watch that ends after the query's `idleTimeToLive`.
 - `@rowcast/core/atom` (`syncedAtomFamily`, `syncedActionAtom`), tested the same way with an `AtomRegistry` and no React: also a failed send, two overlapping actions that both complete, a write that outlives its last reader, a client that outlives its last atom, a `ManagedRuntime` sharing the client through one memo map, and an on-demand watch that ends after the registry's idle time.
 - Two browser examples on the terminal example's server, `examples/notes-tanstack-db` (React, TanStack DB) and `examples/notes-effect-ui`. Each has a Playwright check (`test:browser`, Chromium only, not part of `pnpm test`) with two tabs: a note added in one tab shows in the other, a rename too, a reload shows the rows from IndexedDB with the network blocked, one tab holds the stream, and the other takes over when it closes.
 - Reconnects: a stream that ends is opened again after 1 second; while it keeps ending within 10 seconds and without a message, the delay doubles up to 30 seconds.
-- Compile errors, each with a test: an RPC group or an `HttpApi` that lacks the sync stream, or has a write without the write confirmation middleware, is refused by `layerRpc` and `layerHttpApi`.
+- Compile errors, each with a test: an RPC group or an `HttpApi` that lacks the sync stream, or has a write without `MutationMiddleware`, is refused by `layerRpc` and `layerHttpApi`.
 
 Not built:
 
@@ -468,7 +503,7 @@ Not built:
 - A minimum interval between reads, and shared reads between streams.
 - Reads through `Reactivity.query`: it reruns once when invalidated mid-run, but runs each key's reads in their own fiber, so a stream's readers would read concurrently and out of order, its results queue is unbounded, and a failure ends only that query. The stream registers its keys with `SyncReactivity` and coalesces the reads itself instead.
 - Access is checked when a stream opens, not again: a user who loses access keeps getting rows until the stream reconnects.
-- On the client: a tab ignoring audiences only other tabs watch, pending writes kept across a reload, stored rows surviving a row schema change (change the database name when a row's schema changes), batching of restarts, and an adapter for plain React.
+- On the client: a tab ignoring audiences only other tabs watch, pending mutations kept across a reload, stored rows surviving a row schema change (change the database name when a row's schema changes), batching of restarts, and an adapter for plain React.
 - A hidden tab skipping store reads until it is shown, decided against: it saves one IndexedDB read per frame, and to stay correct the skipped frames must be merged per view and audience, dropped on `AudienceDropped`, and applied before the tab takes the stream (its cursor goes into the request).
 - A server reset that the cursor does not show: a cursor above the server's newest version gets a first load, but after a reset the server can pass that cursor again, and then the client keeps old rows. That needs an id of the server's data in the request.
 - A row's "saving" state in a TanStack DB collection, and a helper for write errors in Effect UI commands.

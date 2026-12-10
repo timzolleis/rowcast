@@ -1,11 +1,11 @@
 import { NodeHttpServer } from "@effect/platform-node"
 import { PgliteClient } from "@effect/sql-pglite"
-import { Effect, Layer, Option } from "effect"
+import { Effect, Layer, Option, Stream } from "effect"
 import { HttpRouter } from "effect/http"
 import { RpcSerialization, RpcServer } from "effect/rpc"
 import { SqlClient } from "effect/sql"
 import { createServer } from "node:http"
-import { PgSyncStorage, RowSelection, SyncReactivity, WriteConfirmationMiddleware } from "@rowcast/core"
+import { PgSyncStorage, RowSelection, SyncReactivity, SyncServer, MutationMiddleware } from "@rowcast/core"
 import {
   AppRpcs,
   AppSync,
@@ -15,6 +15,8 @@ import {
   OrganizationAudience,
   SessionMiddleware,
 } from "./notes-app.ts"
+
+class AppSyncServer extends SyncServer.Service<AppSyncServer>()("notes/AppSyncServer", { sync: AppSync }) {}
 
 const demoUser = CurrentUser.of({ userId: "user_1", organizationIds: ["org_1"] })
 
@@ -66,6 +68,7 @@ const NotesLayer = Notes.toLayer(
 const AppRpcsLayer = AppRpcs.toLayer(
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
+    const syncServer = yield* AppSyncServer
 
     return {
       AddNote: ({ organizationId, noteId, title }) =>
@@ -73,7 +76,7 @@ const AppRpcsLayer = AppRpcs.toLayer(
           .withTransaction(
             Effect.gen(function* () {
               yield* sql`insert into notes (id, organization_id, title) values (${noteId}, ${organizationId}, ${title})`
-              yield* AppSync.publish(NoteWritten.make({ organizationId, noteId }))
+              yield* syncServer.handleEvent(NoteWritten.make({ organizationId, noteId }))
             }),
           )
           .pipe(Effect.orDie),
@@ -86,12 +89,12 @@ const AppRpcsLayer = AppRpcs.toLayer(
                 returning organization_id as "organizationId"`
 
               yield* Effect.forEach(renamedNotes, ({ organizationId }) =>
-                AppSync.publish(NoteWritten.make({ organizationId, noteId })),
+                syncServer.handleEvent(NoteWritten.make({ organizationId, noteId })),
               )
             }),
           )
           .pipe(Effect.orDie),
-      AppSync: (request) => AppSync.stream(request),
+      AppSync: (request) => Stream.unwrap(syncServer.getSyncStream(request)),
     }
   }),
 )
@@ -112,13 +115,13 @@ export const notesServerLayer = (port: number) =>
     Layer.provide(AppRpcsLayer),
     Layer.provide(
       Layer.mergeAll(
+        AppSyncServer.layer,
         SessionMiddlewareLayer,
-        WriteConfirmationMiddleware.layerRpc,
-        NotesLayer,
-        OrganizationAudienceLayer,
+        MutationMiddleware.layerRpc,
         RpcSerialization.layerNdjson,
       ),
     ),
+    Layer.provide(Layer.mergeAll(NotesLayer, OrganizationAudienceLayer)),
     Layer.provide(PgSyncStorage.layer),
     Layer.provide(SyncReactivity.layerMemory),
     Layer.provide(DatabaseLayer),

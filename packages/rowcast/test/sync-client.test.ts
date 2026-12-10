@@ -11,20 +11,18 @@ import { PgSyncStorage } from "../src/server/pg-sync-storage.ts"
 import { SyncReactivity } from "../src/server/sync-reactivity.ts"
 import type { SyncRequest } from "../src/sync-message.ts"
 import { SyncVersion } from "../src/sync-version.ts"
-import { WriteConfirmationMiddleware } from "../src/write-confirmation-middleware.ts"
+import { MutationMiddleware } from "../src/mutation-middleware.ts"
 import {
   AppStore,
   AppSync,
+  AppSyncServer,
+  AppSyncServerLayer,
   BatchAudience,
-  BatchAudienceLayer,
   CurrentUser,
   Documents,
-  DocumentsLayer,
   Notes,
-  NotesLayer,
   NoteWrittenEvent,
   OrganizationAudience,
-  OrganizationAudienceLayer,
 } from "./fixtures/notes-app.ts"
 
 class RenameRefused extends Schema.TaggedError<RenameRefused>()("RenameRefused", {}) {}
@@ -52,11 +50,12 @@ const ReadTraceId = Rpc.make("ReadTraceId", { success: Schema.String })
 
 const AppRpcs = RpcGroup.make(RenameNote, RefuseRename, TouchNothing, ReadTraceId, AppSync.rpc)
   .middleware(SessionRpc)
-  .middleware(WriteConfirmationMiddleware.Rpc)
+  .middleware(MutationMiddleware.Rpc)
 
 const AppRpcsLayer = AppRpcs.toLayer(
   Effect.gen(function* () {
     const appStore = yield* AppStore
+    const syncServer = yield* AppSyncServer
 
     return {
       RenameNote: ({ noteId, title }) =>
@@ -66,12 +65,12 @@ const AppRpcsLayer = AppRpcs.toLayer(
             { organizationId: "org_1", noteId, title: title.trim() },
           ])
 
-          yield* AppSync.publish(NoteWrittenEvent.make({ organizationId: "org_1", noteId }))
+          yield* syncServer.handleEvent(NoteWrittenEvent.make({ organizationId: "org_1", noteId }))
         }),
       RefuseRename: () => Effect.fail(new RenameRefused()),
       TouchNothing: () => Effect.void,
       ReadTraceId: () => Effect.orDie(Effect.map(Effect.currentSpan, (handlerSpan) => handlerSpan.traceId)),
-      AppSync: (request) => AppSync.stream(request),
+      AppSync: (request) => Stream.unwrap(syncServer.getSyncStream(request)),
     }
   }),
 )
@@ -92,15 +91,7 @@ const TestLayer = AppSyncClientLayer.pipe(
   Layer.provideMerge(Layer.effect(AppRpcClient, makeAppRpcClient)),
   Layer.provideMerge(AppRpcsLayer),
   Layer.provideMerge(
-    Layer.mergeAll(
-      SessionRpcLayer,
-      WriteConfirmationMiddleware.layerRpc,
-      WriteConfirmationMiddleware.layerRpcClient,
-      NotesLayer,
-      DocumentsLayer,
-      OrganizationAudienceLayer,
-      BatchAudienceLayer,
-    ),
+    Layer.mergeAll(SessionRpcLayer, MutationMiddleware.layerRpc, MutationMiddleware.layerRpcClient, AppSyncServerLayer),
   ),
   Layer.provideMerge(PgSyncStorage.layer),
   Layer.provideMerge(Layer.mergeAll(SyncReactivity.layerMemory, AppStore.layer, SyncRowStore.layerMemory)),
@@ -510,6 +501,7 @@ clientTest(
   "the tab that takes over keeps syncing the on-demand audience it watches",
   Effect.gen(function* () {
     const appStore = yield* AppStore
+    const syncServer = yield* AppSyncServer
     const streamOpenCount = yield* Ref.make(0)
     const leaderTab = yield* openTab({ browserName: "takeover-watch", streamOpenCount })
     const followerTab = yield* openTab({ browserName: "takeover-watch", streamOpenCount })
@@ -521,9 +513,9 @@ clientTest(
     yield* takeUntil(documentStates, (documents) => documents.length === 0)
     yield* leaderTab.closeTab
     yield* Ref.set(appStore.documents, [{ batchId: "batch_1", documentId: "document_1", text: "Invoice" }])
-    yield* AppSync.publish(
+    yield* syncServer.publishViewChanges([
       Documents.changed({ audience: BatchAudience.make({ batchId: "batch_1" }), ids: ["document_1"] }),
-    )
+    ])
 
     const seenStates = yield* takeUntil(documentStates, (documents) => documents.length === 1)
 
@@ -602,12 +594,12 @@ clientTest(
 it("a group without the write confirmation middleware is refused by the compiler", () => {
   const UnconfirmedRpcs = RpcGroup.make(RenameNote, AppSync.rpc).middleware(SessionRpc)
 
-  // @ts-expect-error the group lacks .middleware(WriteConfirmationMiddleware.Rpc)
+  // @ts-expect-error the group lacks .middleware(MutationMiddleware.Rpc)
   expect(AppSyncClient.layerRpc(UnconfirmedRpcs)).toBeDefined()
 })
 
 it("a group without the sync RPC is refused by the compiler", () => {
-  const RpcsWithoutSync = RpcGroup.make(RenameNote).middleware(WriteConfirmationMiddleware.Rpc)
+  const RpcsWithoutSync = RpcGroup.make(RenameNote).middleware(MutationMiddleware.Rpc)
 
   // @ts-expect-error the group lacks AppSync.rpc
   expect(AppSyncClient.layerRpc(RpcsWithoutSync)).toBeDefined()
@@ -619,12 +611,12 @@ clientTest(
     const syncClient = yield* AppSyncClient
     const rpcClient = yield* AppRpcClient
 
-    const tracedWrite = syncClient.action(Notes, {
+    const tracedMutation = syncClient.action(Notes, {
       optimistic: (noteId: string, notes) => notes.update(noteId, (note) => ({ ...note, title: "Traced" })),
       send: () => Effect.all([Effect.currentSpan, rpcClient.ReadTraceId()]).pipe(Effect.withSpan("test.send")),
     })
 
-    const [sendSpan, serverTraceId] = yield* tracedWrite("note_1")
+    const [sendSpan, serverTraceId] = yield* tracedMutation("note_1")
 
     expect(Option.getOrUndefined(sendSpan.parent)).toMatchObject({
       name: "SyncClient.action",

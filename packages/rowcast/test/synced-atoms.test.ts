@@ -56,7 +56,7 @@ const notesFrame = (frame: {
     resets: frame.resets,
     changed: frame.notes.map((note) => ({ id: note.noteId, row: note })),
     removedIds: frame.removedIds,
-    confirmedWriteIds: [],
+    settledMutationIds: [],
   })
 
 const firstLoad = notesFrame({

@@ -2,33 +2,33 @@ import { PgliteClient } from "@effect/sql-pglite"
 import { expect, it, layer } from "@effect/vitest"
 import { Effect, Layer, Option, Schema } from "effect"
 import { SqlClient } from "effect/sql"
-import { CurrentClientWrite } from "../src/current-client-write.ts"
+import { CurrentMutation } from "../src/current-mutation.ts"
 import { PgSyncStorage } from "../src/server/pg-sync-storage.ts"
 import { SyncStorage, SyncStorageError } from "../src/server/sync-storage.ts"
 import { SyncReactivity } from "../src/server/sync-reactivity.ts"
 import { SyncVersion } from "../src/sync-version.ts"
 import {
   AppStore,
-  AppSync,
-  DocumentsLayer,
+  AppSyncServer,
+  AppSyncServerLayer,
   MemberAddedEvent,
   Notes,
   NoteWrittenEvent,
-  NotesLayer,
   OrganizationAudience,
 } from "./fixtures/notes-app.ts"
 
 const organizationOne = OrganizationAudience.make({ organizationId: "org_1" })
 
-const TestLayer = Layer.mergeAll(NotesLayer, DocumentsLayer, PgSyncStorage.layer).pipe(
+const TestLayer = AppSyncServerLayer.pipe(
+  Layer.provideMerge(PgSyncStorage.layer),
   Layer.provideMerge(Layer.mergeAll(PgliteClient.layer(), SyncReactivity.layerMemory, AppStore.layer)),
 )
 
 const reset = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
 
-  yield* sql`truncate sync_pending_changes, sync_version_counters, sync_row_versions, sync_write_rows,
-    sync_finished_writes`.pipe(Effect.orDie)
+  yield* sql`truncate sync_pending_changes, sync_version_counters, sync_row_versions, sync_mutation_rows,
+    sync_applied_mutations`.pipe(Effect.orDie)
 })
 
 const listNoteVersions = Effect.gen(function* () {
@@ -42,11 +42,14 @@ const listNoteVersions = Effect.gen(function* () {
   })
 })
 
-layer(TestLayer)("Rowcast.publish", (it) => {
+layer(TestLayer)("SyncServer publishing", (it) => {
   it.effect("an event a view reacts to gives its rows a version", () =>
     Effect.gen(function* () {
       yield* reset
-      yield* AppSync.publish(NoteWrittenEvent.make({ organizationId: "org_1", noteId: "note_7" }))
+
+      const syncServer = yield* AppSyncServer
+
+      yield* syncServer.handleEvent(NoteWrittenEvent.make({ organizationId: "org_1", noteId: "note_7" }))
 
       expect(yield* listNoteVersions).toEqual([{ rowId: "note_7", version: 1 }])
     }),
@@ -55,7 +58,10 @@ layer(TestLayer)("Rowcast.publish", (it) => {
   it.effect("an event no view reacts to records nothing", () =>
     Effect.gen(function* () {
       yield* reset
-      yield* AppSync.publish(MemberAddedEvent.make({ organizationId: "org_1", userId: "user_2" }))
+
+      const syncServer = yield* AppSyncServer
+
+      yield* syncServer.handleEvent(MemberAddedEvent.make({ organizationId: "org_1", userId: "user_2" }))
 
       expect(yield* listNoteVersions).toEqual([])
     }),
@@ -64,7 +70,10 @@ layer(TestLayer)("Rowcast.publish", (it) => {
   it.effect("a change can be published without an event", () =>
     Effect.gen(function* () {
       yield* reset
-      yield* AppSync.publish(Notes.changed({ audience: organizationOne, ids: ["note_1", "note_2"] }))
+
+      const syncServer = yield* AppSyncServer
+
+      yield* syncServer.publishViewChanges([Notes.changed({ audience: organizationOne, ids: ["note_1", "note_2"] })])
 
       expect(yield* listNoteVersions).toEqual([
         { rowId: "note_1", version: 1 },
@@ -78,12 +87,13 @@ layer(TestLayer)("Rowcast.publish", (it) => {
       yield* reset
 
       const syncStorage = yield* SyncStorage
+      const syncServer = yield* AppSyncServer
 
-      yield* AppSync.publish(NoteWrittenEvent.make({ organizationId: "org_1", noteId: "note_7" })).pipe(
-        Effect.provideService(CurrentClientWrite, Option.some({ clientId: "client_1", writeId: "write_1" })),
-      )
+      yield* syncServer
+        .handleEvent(NoteWrittenEvent.make({ organizationId: "org_1", noteId: "note_7" }))
+        .pipe(Effect.provideService(CurrentMutation, Option.some({ clientId: "client_1", mutationId: "write_1" })))
 
-      const confirmedWriteIds = yield* syncStorage.listConfirmedWriteIds({
+      const settledMutationIds = yield* syncStorage.listSettledMutationIds({
         view: Notes,
         audience: organizationOne,
         clientId: "client_1",
@@ -91,16 +101,42 @@ layer(TestLayer)("Rowcast.publish", (it) => {
         frameCursor: SyncVersion.make(1),
       })
 
-      expect(confirmedWriteIds).toEqual(["write_1"])
+      expect(settledMutationIds).toEqual(["write_1"])
+    }),
+  )
+
+  it.effect("a change published in a transaction that rolls back is not recorded", () =>
+    Effect.gen(function* () {
+      yield* reset
+
+      const sql = yield* SqlClient.SqlClient
+      const syncServer = yield* AppSyncServer
+
+      yield* sql
+        .withTransaction(
+          Effect.andThen(
+            syncServer.handleEvent(NoteWrittenEvent.make({ organizationId: "org_1", noteId: "note_7" })),
+            Effect.fail("write failed"),
+          ),
+        )
+        .pipe(Effect.flip)
+
+      const pendingChanges = yield* sql<{ readonly count: number }>`
+        select count(*)::int as count from sync_pending_changes`.pipe(Effect.orDie)
+
+      expect(pendingChanges).toEqual([{ count: 0 }])
+      expect(yield* listNoteVersions).toEqual([])
     }),
   )
 })
 
 it.effect("a storage error fails publish with SyncStorageError, which the caller can retry", () =>
   Effect.gen(function* () {
-    const publishError = yield* AppSync.publish(
-      NoteWrittenEvent.make({ organizationId: "org_1", noteId: "note_7" }),
-    ).pipe(Effect.flip)
+    const syncServer = yield* AppSyncServer
+
+    const publishError = yield* syncServer
+      .handleEvent(NoteWrittenEvent.make({ organizationId: "org_1", noteId: "note_7" }))
+      .pipe(Effect.flip)
 
     expect(publishError._tag).toBe("SyncStorageError")
     expect(publishError.cause).toBeDefined()
@@ -109,7 +145,8 @@ it.effect("a storage error fails publish with SyncStorageError, which the caller
     )
   }).pipe(
     Effect.provide(
-      Layer.mergeAll(NotesLayer, DocumentsLayer, PgSyncStorage.layerStorage({ prefix: "never_migrated" })).pipe(
+      AppSyncServerLayer.pipe(
+        Layer.provideMerge(PgSyncStorage.layerStorage({ prefix: "never_migrated" })),
         Layer.provideMerge(Layer.mergeAll(PgliteClient.layer(), SyncReactivity.layerMemory, AppStore.layer)),
       ),
     ),

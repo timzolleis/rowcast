@@ -1,7 +1,7 @@
 import { Context, Effect, Layer } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { RpcClient, RpcSerialization } from "effect/rpc"
-import { SyncClient, SyncRowStore, WriteConfirmationMiddleware } from "@rowcast/core"
+import { SyncClient, SyncRowStore, MutationMiddleware } from "@rowcast/core"
 import { AppRpcs, AppSync, Notes } from "./notes-app.ts"
 import type { Note } from "./notes-app.ts"
 
@@ -21,7 +21,7 @@ const RpcProtocolLayer = (serverUrl: string) =>
 export const notesClientLayer = (serverUrl: string) =>
   Layer.mergeAll(
     AppSyncClient.layerRpc(AppRpcs).pipe(Layer.provide(SyncRowStore.layerMemory)),
-    Layer.effect(AppRpcClient, makeAppRpcClient).pipe(Layer.provide(WriteConfirmationMiddleware.layerRpcClient)),
+    Layer.effect(AppRpcClient, makeAppRpcClient).pipe(Layer.provide(MutationMiddleware.layerRpcClient)),
   ).pipe(Layer.provide(RpcProtocolLayer(serverUrl)))
 
 export const addNote = Effect.gen(function* () {

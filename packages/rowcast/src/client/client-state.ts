@@ -15,8 +15,8 @@ export type ConfirmedRows = {
   readonly cursor: Option.Option<SyncVersion>
 }
 
-export type PendingWrite = {
-  readonly writeId: string
+export type PendingMutation = {
+  readonly mutationId: string
   readonly viewName: string
   readonly editRows: RowsEdit<unknown>
   readonly touchedPairKeys: Option.Option<ReadonlyArray<ViewAudiencePair>>
@@ -25,7 +25,7 @@ export type PendingWrite = {
 
 export const TabState = Schema.Struct({
   watchedAudienceKeys: Schema.Array(Schema.String),
-  unconfirmedWriteIds: Schema.Array(Schema.String),
+  unsettledMutationIds: Schema.Array(Schema.String),
 })
 
 export type TabState = typeof TabState.Type
@@ -37,7 +37,7 @@ export type ViewAudiencePair = { readonly viewName: string; readonly audienceKey
 export type ClientState = {
   readonly otherTabStates: ReadonlyMap<string, TabState>
   readonly confirmedRowsPerPairKey: HashMap.HashMap<ViewAudiencePair, ConfirmedRows>
-  readonly pendingWrites: ReadonlyArray<PendingWrite>
+  readonly pendingMutations: ReadonlyArray<PendingMutation>
   readonly watchedAudienceKeys: ReadonlyArray<string>
   readonly refusedAudienceKeys: ReadonlyArray<string>
 }
@@ -45,7 +45,7 @@ export type ClientState = {
 export const emptyClientState: ClientState = {
   otherTabStates: new Map(),
   confirmedRowsPerPairKey: HashMap.empty(),
-  pendingWrites: [],
+  pendingMutations: [],
   watchedAudienceKeys: [],
   refusedAudienceKeys: [],
 }
@@ -74,29 +74,29 @@ const isSyncedPair = (input: {
 
 const isSettled = (input: {
   readonly state: ClientState
-  readonly pendingWrite: PendingWrite
+  readonly pendingMutation: PendingMutation
   readonly views: ReadonlyArray<ClientView>
 }) => {
-  const { state, pendingWrite, views } = input
+  const { state, pendingMutation, views } = input
   const { watchedAudienceKeys } = state
 
-  return Option.match(pendingWrite.touchedPairKeys, {
+  return Option.match(pendingMutation.touchedPairKeys, {
     onNone: () => false,
     onSome: (touchedPairKeys) =>
       touchedPairKeys
         .filter(
           (touchedPairKey) =>
-            touchedPairKey.viewName === pendingWrite.viewName &&
+            touchedPairKey.viewName === pendingMutation.viewName &&
             HashMap.has(state.confirmedRowsPerPairKey, touchedPairKey) &&
             isSyncedPair({ pair: touchedPairKey, watchedAudienceKeys, views }),
         )
-        .every((touchedPairKey) => hasPair(pendingWrite.confirmedPairKeys, touchedPairKey)),
+        .every((touchedPairKey) => hasPair(pendingMutation.confirmedPairKeys, touchedPairKey)),
   })
 }
 
-const withoutSettledWrites = (state: ClientState, views: ReadonlyArray<ClientView>): ClientState => ({
+const withoutSettledMutations = (state: ClientState, views: ReadonlyArray<ClientView>): ClientState => ({
   ...state,
-  pendingWrites: state.pendingWrites.filter((pendingWrite) => !isSettled({ state, pendingWrite, views })),
+  pendingMutations: state.pendingMutations.filter((pendingMutation) => !isSettled({ state, pendingMutation, views })),
 })
 
 export const stateAfterMessage = (input: {
@@ -132,10 +132,10 @@ export const stateAfterMessage = (input: {
                 ? Option.none()
                 : confirmedRows.cursor,
         }),
-        pendingWrites: state.pendingWrites.map((pendingWrite) =>
-          rowsFrame.confirmedWriteIds.includes(pendingWrite.writeId)
-            ? { ...pendingWrite, confirmedPairKeys: [...pendingWrite.confirmedPairKeys, framePairKey] }
-            : pendingWrite,
+        pendingMutations: state.pendingMutations.map((pendingMutation) =>
+          rowsFrame.settledMutationIds.includes(pendingMutation.mutationId)
+            ? { ...pendingMutation, confirmedPairKeys: [...pendingMutation.confirmedPairKeys, framePairKey] }
+            : pendingMutation,
         ),
       }
     },
@@ -147,29 +147,31 @@ export const stateAfterMessage = (input: {
       ...state,
       refusedAudienceKeys: [...state.refusedAudienceKeys, audienceRefused.audienceKey],
     }),
-    WritesFinished: (writesFinished) => ({
+    MutationsApplied: (mutationsApplied) => ({
       ...state,
-      pendingWrites: state.pendingWrites.map((pendingWrite) => {
-        const finishedWrite = writesFinished.writes.find(({ writeId }) => writeId === pendingWrite.writeId)
+      pendingMutations: state.pendingMutations.map((pendingMutation) => {
+        const appliedMutation = mutationsApplied.mutations.find(
+          ({ mutationId }) => mutationId === pendingMutation.mutationId,
+        )
 
-        return finishedWrite === undefined
-          ? pendingWrite
+        return appliedMutation === undefined
+          ? pendingMutation
           : {
-              ...pendingWrite,
-              touchedPairKeys: Option.some(finishedWrite.changedViewAudiences.map(viewAudiencePair)),
+              ...pendingMutation,
+              touchedPairKeys: Option.some(appliedMutation.changedViewAudiences.map(viewAudiencePair)),
             }
       }),
     }),
   })
 
-  return withoutSettledWrites(nextState, views)
+  return withoutSettledMutations(nextState, views)
 }
 
 export const ownTabState = (state: ClientState): TabState => ({
   watchedAudienceKeys: state.watchedAudienceKeys.toSorted(),
-  unconfirmedWriteIds: state.pendingWrites
-    .filter((pendingWrite) => Option.isNone(pendingWrite.touchedPairKeys))
-    .map((pendingWrite) => pendingWrite.writeId),
+  unsettledMutationIds: state.pendingMutations
+    .filter((pendingMutation) => Option.isNone(pendingMutation.touchedPairKeys))
+    .map((pendingMutation) => pendingMutation.mutationId),
 })
 
 export const watchedKeysInAllTabs = (state: ClientState) =>
@@ -191,9 +193,9 @@ export const requestForState = (input: {
   return {
     clientId: input.clientId,
     watchedAudienceKeys,
-    unconfirmedWriteIds: [
-      ...ownTabState(state).unconfirmedWriteIds,
-      ...[...state.otherTabStates.values()].flatMap((tabState) => tabState.unconfirmedWriteIds),
+    unsettledMutationIds: [
+      ...ownTabState(state).unsettledMutationIds,
+      ...[...state.otherTabStates.values()].flatMap((tabState) => tabState.unsettledMutationIds),
     ],
     cursors: HashMap.toEntries(state.confirmedRowsPerPairKey).flatMap(([pair, confirmedRows]) =>
       Option.match(confirmedRows.cursor, {

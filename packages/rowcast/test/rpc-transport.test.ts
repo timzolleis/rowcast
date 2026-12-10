@@ -3,21 +3,19 @@ import { expect, it, layer } from "@effect/vitest"
 import { Effect, Layer, Option, Queue, Ref, Schema, Stream } from "effect"
 import { Rpc, RpcGroup, RpcMiddleware, RpcTest } from "effect/rpc"
 import { SqlClient } from "effect/sql"
-import { CurrentClientWrite } from "../src/current-client-write.ts"
+import { CurrentMutation } from "../src/current-mutation.ts"
 import { PgSyncStorage } from "../src/server/pg-sync-storage.ts"
 import type { SyncStorage } from "../src/server/sync-storage.ts"
 import { SyncReactivity } from "../src/server/sync-reactivity.ts"
 import type { SyncMessage, SyncRequest } from "../src/sync-message.ts"
-import { WriteConfirmationMiddleware } from "../src/write-confirmation-middleware.ts"
+import { MutationMiddleware } from "../src/mutation-middleware.ts"
 import {
   AppStore,
   AppSync,
-  BatchAudienceLayer,
+  AppSyncServer,
+  AppSyncServerLayer,
   CurrentUser,
-  DocumentsLayer,
-  NotesLayer,
   NoteWrittenEvent,
-  OrganizationAudienceLayer,
 } from "./fixtures/notes-app.ts"
 
 class SessionRpc extends RpcMiddleware.Service<SessionRpc, { provides: CurrentUser }>()("test/SessionRpc") {}
@@ -39,11 +37,12 @@ const TouchNothing = Rpc.make("TouchNothing")
 
 const AppRpcs = RpcGroup.make(RenameNote, TouchNothing, AppSync.rpc)
   .middleware(SessionRpc)
-  .middleware(WriteConfirmationMiddleware.Rpc)
+  .middleware(MutationMiddleware.Rpc)
 
 const AppRpcsLayer = AppRpcs.toLayer(
   Effect.gen(function* () {
     const appStore = yield* AppStore
+    const syncServer = yield* AppSyncServer
 
     return {
       RenameNote: ({ noteId, title }) =>
@@ -53,10 +52,10 @@ const AppRpcsLayer = AppRpcs.toLayer(
             { organizationId: "org_1", noteId, title },
           ])
 
-          yield* AppSync.publish(NoteWrittenEvent.make({ organizationId: "org_1", noteId }))
+          yield* syncServer.handleEvent(NoteWrittenEvent.make({ organizationId: "org_1", noteId }))
         }),
       TouchNothing: () => Effect.void,
-      AppSync: (request) => AppSync.stream(request),
+      AppSync: (request) => Stream.unwrap(syncServer.getSyncStream(request)),
     }
   }),
 )
@@ -66,12 +65,9 @@ const appRpcsLayerFromStorage = (storageLayer: Layer.Layer<SyncStorage, never, S
     Layer.provideMerge(
       Layer.mergeAll(
         SessionRpcLayer,
-        WriteConfirmationMiddleware.layerRpc,
-        WriteConfirmationMiddleware.layerRpcClient,
-        NotesLayer,
-        DocumentsLayer,
-        OrganizationAudienceLayer,
-        BatchAudienceLayer,
+        MutationMiddleware.layerRpc,
+        MutationMiddleware.layerRpcClient,
+        AppSyncServerLayer,
       ),
     ),
     Layer.provideMerge(storageLayer),
@@ -80,20 +76,20 @@ const appRpcsLayerFromStorage = (storageLayer: Layer.Layer<SyncStorage, never, S
 
 const TestLayer = appRpcsLayerFromStorage(PgSyncStorage.layer)
 
-const request: SyncRequest = { clientId: "client_1", cursors: [], watchedAudienceKeys: [], unconfirmedWriteIds: [] }
+const request: SyncRequest = { clientId: "client_1", cursors: [], watchedAudienceKeys: [], unsettledMutationIds: [] }
 
 const reset = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
   const appStore = yield* AppStore
 
-  yield* sql`truncate sync_pending_changes, sync_version_counters, sync_row_versions, sync_write_rows,
-    sync_finished_writes`.pipe(Effect.orDie)
+  yield* sql`truncate sync_pending_changes, sync_version_counters, sync_row_versions, sync_mutation_rows,
+    sync_applied_mutations`.pipe(Effect.orDie)
 
   yield* Ref.set(appStore.notes, [])
 })
 
-const asClientWrite = (writeId: string) =>
-  Effect.provideService(CurrentClientWrite, Option.some({ clientId: "client_1", writeId }))
+const asClientMutation = (mutationId: string) =>
+  Effect.provideService(CurrentMutation, Option.some({ clientId: "client_1", mutationId }))
 
 layer(TestLayer)("Rowcast over Effect RPC", (it) => {
   it.effect("a write made over RPC is confirmed on the same client's stream", () =>
@@ -109,7 +105,7 @@ layer(TestLayer)("Rowcast over Effect RPC", (it) => {
 
       expect(yield* Queue.take(messages)).toMatchObject({ viewName: "Notes", resets: true, changed: [] })
 
-      yield* rpcClient.RenameNote({ noteId: "note_1", title: "Renamed" }).pipe(asClientWrite("write_1"))
+      yield* rpcClient.RenameNote({ noteId: "note_1", title: "Renamed" }).pipe(asClientMutation("write_1"))
 
       const messagesAfterWrite = [yield* Queue.take(messages), yield* Queue.take(messages)]
 
@@ -117,14 +113,14 @@ layer(TestLayer)("Rowcast over Effect RPC", (it) => {
         expect.objectContaining({
           viewName: "Notes",
           changed: [{ id: "note_1", row: { noteId: "note_1", title: "Renamed" } }],
-          confirmedWriteIds: ["write_1"],
+          settledMutationIds: ["write_1"],
         }),
       )
 
       expect(messagesAfterWrite).toContainEqual(
         expect.objectContaining({
-          writes: [
-            { writeId: "write_1", changedViewAudiences: [{ viewName: "Notes", audienceKey: "Organization:org_1" }] },
+          mutations: [
+            { mutationId: "write_1", changedViewAudiences: [{ viewName: "Notes", audienceKey: "Organization:org_1" }] },
           ],
         }),
       )
@@ -143,10 +139,10 @@ layer(TestLayer)("Rowcast over Effect RPC", (it) => {
       )
 
       yield* Queue.take(messages)
-      yield* rpcClient.TouchNothing().pipe(asClientWrite("write_2"))
+      yield* rpcClient.TouchNothing().pipe(asClientMutation("write_2"))
 
       expect(yield* Queue.take(messages)).toMatchObject({
-        writes: [{ writeId: "write_2", changedViewAudiences: [] }],
+        mutations: [{ mutationId: "write_2", changedViewAudiences: [] }],
       })
     }).pipe(Effect.scoped),
   )
@@ -160,10 +156,10 @@ layer(TestLayer)("Rowcast over Effect RPC", (it) => {
 
       yield* rpcClient.RenameNote({ noteId: "note_1", title: "Renamed" })
 
-      const [finishedWrites] = yield* sql<{ readonly count: number }>`
-        select count(*)::int as "count" from sync_finished_writes`.pipe(Effect.orDie)
+      const [appliedMutations] = yield* sql<{ readonly count: number }>`
+        select count(*)::int as "count" from sync_applied_mutations`.pipe(Effect.orDie)
 
-      expect(finishedWrites?.count).toBe(0)
+      expect(appliedMutations?.count).toBe(0)
     }).pipe(Effect.scoped),
   )
 })
@@ -171,7 +167,7 @@ layer(TestLayer)("Rowcast over Effect RPC", (it) => {
 it.effect("a write whose finish cannot be recorded fails on the client with SyncStorageError", () =>
   Effect.gen(function* () {
     const rpcClient = yield* RpcTest.makeClient(AppRpcs)
-    const writeError = yield* rpcClient.TouchNothing().pipe(asClientWrite("write_3"), Effect.flip)
+    const writeError = yield* rpcClient.TouchNothing().pipe(asClientMutation("write_3"), Effect.flip)
 
     expect(writeError._tag).toBe("SyncStorageError")
   }).pipe(

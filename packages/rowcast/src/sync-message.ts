@@ -12,7 +12,7 @@ export const RowsFrame = Schema.TaggedStruct("RowsFrame", {
   resets: Schema.Boolean,
   changed: Schema.Array(SyncedRow),
   removedIds: Schema.Array(Schema.String),
-  confirmedWriteIds: Schema.Array(Schema.String),
+  settledMutationIds: Schema.Array(Schema.String),
 })
 
 export const AudienceRefused = Schema.TaggedStruct("AudienceRefused", { audienceKey: Schema.String })
@@ -22,16 +22,16 @@ export const AudienceDropped = Schema.TaggedStruct("AudienceDropped", {
   audienceKey: Schema.String,
 })
 
-export const WritesFinished = Schema.TaggedStruct("WritesFinished", {
-  writes: Schema.Array(
+export const MutationsApplied = Schema.TaggedStruct("MutationsApplied", {
+  mutations: Schema.Array(
     Schema.Struct({
-      writeId: Schema.String,
+      mutationId: Schema.String,
       changedViewAudiences: Schema.Array(Schema.Struct({ viewName: Schema.String, audienceKey: Schema.String })),
     }),
   ),
 })
 
-export const SyncMessage = Schema.Union([RowsFrame, AudienceRefused, AudienceDropped, WritesFinished]).pipe(
+export const SyncMessage = Schema.Union([RowsFrame, AudienceRefused, AudienceDropped, MutationsApplied]).pipe(
   Schema.toTaggedUnion("_tag"),
 )
 
@@ -41,7 +41,7 @@ export const SyncRequest = Schema.Struct({
   clientId: Schema.String,
   cursors: Schema.Array(Schema.Struct({ viewName: Schema.String, audienceKey: Schema.String, cursor: SyncVersion })),
   watchedAudienceKeys: Schema.Array(Schema.String),
-  unconfirmedWriteIds: Schema.Array(Schema.String),
+  unsettledMutationIds: Schema.Array(Schema.String),
 })
 
 export type SyncRequest = typeof SyncRequest.Type

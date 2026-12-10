@@ -22,7 +22,7 @@ import type { HttpApi, HttpApiEndpoint, HttpApiGroup } from "effect/http-api"
 import { RpcClient } from "effect/rpc"
 import type { Rpc, RpcClientError, RpcGroup } from "effect/rpc"
 import type { AnyAudienceClass, AudienceClassValue } from "../audience.ts"
-import { CurrentClientWrite } from "../current-client-write.ts"
+import { CurrentMutation } from "../current-mutation.ts"
 import { RowsFrame, SyncMessage } from "../sync-message.ts"
 import type { SyncRequest } from "../sync-message.ts"
 import type { SyncedView } from "../synced-view.ts"
@@ -36,12 +36,12 @@ import {
   stateAfterMessage,
   watchedKeysInAllTabs,
 } from "./client-state.ts"
-import type { ClientState, ClientView, PendingWrite, RowsEdit } from "./client-state.ts"
+import type { ClientState, ClientView, PendingMutation, RowsEdit } from "./client-state.ts"
 import { SyncLeader } from "./sync-leader.ts"
 import { SyncRowStore } from "./sync-row-store.ts"
 import { FrameStored, LeaderStarted, MessageRelayed, TabMessage, TabStateChanged } from "./tab-message.ts"
-import { layerHttpApiClient, layerRpcClient } from "../write-confirmation-middleware.ts"
-import type { WriteConfirmationHttpApi, WriteConfirmationRpc } from "../write-confirmation-middleware.ts"
+import { layerHttpApiClient, layerRpcClient } from "../mutation-middleware.ts"
+import type { MutationHttpApi, MutationRpc } from "../mutation-middleware.ts"
 
 export class SyncRpcMissing extends Data.TaggedError("SyncRpcMissing")<{ readonly syncName: string }> {}
 
@@ -189,7 +189,7 @@ const openSyncClient = (input: {
             Ref.update(connectedKeysRef, (connectedKeys) =>
               connectedKeys.filter((connectedKey) => connectedKey !== audienceRefused.audienceKey),
             ),
-          WritesFinished: () => Effect.void,
+          MutationsApplied: () => Effect.void,
         })
 
         yield* SubscriptionRef.update(stateRef, (state) => stateAfterMessage({ state, message, views }))
@@ -206,7 +206,7 @@ const openSyncClient = (input: {
                   resets: rowsFrame.resets,
                   changedIds: rowsFrame.changed.map(({ id }) => id),
                   removedIds: rowsFrame.removedIds,
-                  confirmedWriteIds: rowsFrame.confirmedWriteIds,
+                  settledMutationIds: rowsFrame.settledMutationIds,
                 }),
             },
             (relayedMessage): TabMessage => MessageRelayed.make({ message: relayedMessage }),
@@ -247,7 +247,7 @@ const openSyncClient = (input: {
               resets: frameStored.resets,
               changed: storedRows,
               removedIds: frameStored.removedIds,
-              confirmedWriteIds: frameStored.confirmedWriteIds,
+              settledMutationIds: frameStored.settledMutationIds,
             })
 
             yield* SubscriptionRef.update(stateRef, (state) => stateAfterMessage({ state, message, views }))
@@ -272,7 +272,7 @@ const openSyncClient = (input: {
               ),
               otherTabStates: new Map(state.otherTabStates).set(tabStateChanged.tabId, {
                 watchedAudienceKeys: tabStateChanged.watchedAudienceKeys,
-                unconfirmedWriteIds: tabStateChanged.unconfirmedWriteIds,
+                unsettledMutationIds: tabStateChanged.unsettledMutationIds,
               }),
             }))
 
@@ -410,10 +410,10 @@ const openSyncClient = (input: {
             }),
           )
 
-          const editedRowPerId = state.pendingWrites
-            .filter((pendingWrite) => pendingWrite.viewName === syncedView.name)
+          const editedRowPerId = state.pendingMutations
+            .filter((pendingMutation) => pendingMutation.viewName === syncedView.name)
             .reduce<ReadonlyMap<string, unknown>>(
-              (currentRowPerId, pendingWrite) => pendingWrite.editRows(audience.key, currentRowPerId),
+              (currentRowPerId, pendingMutation) => pendingMutation.editRows(audience.key, currentRowPerId),
               confirmedRowPerId,
             )
 
@@ -434,7 +434,7 @@ const openSyncClient = (input: {
           (first, second) =>
             Option.getOrUndefined(HashMap.get(first.confirmedRowsPerPairKey, watchedPairKey)) ===
               Option.getOrUndefined(HashMap.get(second.confirmedRowsPerPairKey, watchedPairKey)) &&
-            first.pendingWrites === second.pendingWrites &&
+            first.pendingMutations === second.pendingMutations &&
             first.refusedAudienceKeys === second.refusedAudienceKeys,
         ),
         Stream.mapEffect(rowsInState),
@@ -476,7 +476,7 @@ const openSyncClient = (input: {
         Effect.fn("SyncClient.action", { attributes: { "rowcast.view": syncedView.name } })(function* (
           actionInput: Input,
         ) {
-          const writeId = yield* Effect.sync(() => SecureRandom.uuidV4Unsafe())
+          const mutationId = yield* Effect.sync(() => SecureRandom.uuidV4Unsafe())
           const rowEdits: Array<RowsEdit<Row>> = []
 
           definition.optimistic(actionInput, {
@@ -513,8 +513,8 @@ const openSyncClient = (input: {
             )
           }
 
-          const pendingWrite: PendingWrite = {
-            writeId,
+          const pendingMutation: PendingMutation = {
+            mutationId,
             viewName: syncedView.name,
             editRows,
             touchedPairKeys: Option.none(),
@@ -523,15 +523,15 @@ const openSyncClient = (input: {
 
           yield* SubscriptionRef.update(stateRef, (state) => ({
             ...state,
-            pendingWrites: [...state.pendingWrites, pendingWrite],
+            pendingMutations: [...state.pendingMutations, pendingMutation],
           }))
 
           return yield* definition.send(actionInput).pipe(
-            Effect.provideService(CurrentClientWrite, Option.some({ clientId, writeId })),
+            Effect.provideService(CurrentMutation, Option.some({ clientId, mutationId })),
             Effect.onError(() =>
               SubscriptionRef.update(stateRef, (state) => ({
                 ...state,
-                pendingWrites: state.pendingWrites.filter((current) => current.writeId !== writeId),
+                pendingMutations: state.pendingMutations.filter((current) => current.mutationId !== mutationId),
               })),
             ),
           )
@@ -541,36 +541,36 @@ const openSyncClient = (input: {
     return service
   })
 
-type RpcTagsWithoutWriteConfirmation<Rpcs> = Rpcs extends Rpc.Any
-  ? [WriteConfirmationRpc] extends [Rpc.Middleware<Rpcs>]
+type RpcTagsWithoutMutationMiddleware<Rpcs> = Rpcs extends Rpc.Any
+  ? [MutationRpc] extends [Rpc.Middleware<Rpcs>]
     ? never
     : Rpc.Tag<Rpcs>
   : never
 
 export type SyncRpcGroupCheck<Rpcs extends Rpc.Any, SyncName extends string> = [
-  RpcTagsWithoutWriteConfirmation<Rpcs>,
+  RpcTagsWithoutMutationMiddleware<Rpcs>,
 ] extends [never]
   ? [SyncName] extends [Rpc.Tag<Rpcs>]
     ? unknown
     : { readonly "This group has no sync RPC. Add it with": `RpcGroup.make(..., ${SyncName}.rpc)` }
   : {
-      readonly "Add .middleware(WriteConfirmationMiddleware.Rpc) to this group. These RPCs lack it": RpcTagsWithoutWriteConfirmation<Rpcs>
+      readonly "Add .middleware(MutationMiddleware.Rpc) to this group. These RPCs lack it": RpcTagsWithoutMutationMiddleware<Rpcs>
     }
 
-type EndpointNamesWithoutWriteConfirmation<Endpoints> = Endpoints extends HttpApiEndpoint.Constraint
-  ? [WriteConfirmationHttpApi] extends [HttpApiEndpoint.Middleware<Endpoints>]
+type EndpointNamesWithoutMutationMiddleware<Endpoints> = Endpoints extends HttpApiEndpoint.Constraint
+  ? [MutationHttpApi] extends [HttpApiEndpoint.Middleware<Endpoints>]
     ? never
     : HttpApiEndpoint.Identifier<Endpoints>
   : never
 
 export type SyncHttpApiCheck<Groups extends HttpApiGroup.Constraint, SyncName extends string> = [
-  EndpointNamesWithoutWriteConfirmation<HttpApiGroup.Endpoints<Groups>>,
+  EndpointNamesWithoutMutationMiddleware<HttpApiGroup.Endpoints<Groups>>,
 ] extends [never]
   ? [SyncName] extends [HttpApiEndpoint.Identifier<HttpApiGroup.Endpoints<Groups>>]
     ? unknown
     : { readonly "This API has no sync endpoint. Add it to a group with": `.add(${SyncName}.endpoint(path))` }
   : {
-      readonly "Add .middleware(WriteConfirmationMiddleware.HttpApi) after the last .add of each group. These endpoints lack it": EndpointNamesWithoutWriteConfirmation<
+      readonly "Add .middleware(MutationMiddleware.HttpApi) after the last .add of each group. These endpoints lack it": EndpointNamesWithoutMutationMiddleware<
         HttpApiGroup.Endpoints<Groups>
       >
     }
