@@ -9,9 +9,9 @@ export type PgSyncStorageOptions = { readonly prefix?: string | undefined }
 
 type ViewAudienceKey = { readonly viewName: string; readonly audienceKey: string }
 
-type WriteRowRecord = {
+type MutationRowRecord = {
   readonly client_id: string
-  readonly write_id: string
+  readonly mutation_id: string
   readonly view_name: string
   readonly audience_key: string
   readonly row_id: string
@@ -23,7 +23,7 @@ type PendingChangeRecord = {
   readonly audience_key: string
   readonly row_id: string
   readonly client_id: string | null
-  readonly write_id: string | null
+  readonly mutation_id: string | null
 }
 
 const defaultPrefix = "sync"
@@ -49,8 +49,10 @@ const tableNames = (options?: PgSyncStorageOptions) => {
     pendingChangesIndex: `${prefix}_pending_changes_view_audience`,
     versionCounters: `${prefix}_version_counters`,
     rowVersions: `${prefix}_row_versions`,
-    writeRows: `${prefix}_write_rows`,
-    appliedMutations: `${prefix}_finished_writes`,
+    mutationRows: `${prefix}_mutation_rows`,
+    appliedMutations: `${prefix}_applied_mutations`,
+    writeRowsBeforeMutations: `${prefix}_write_rows`,
+    finishedWritesBeforeMutations: `${prefix}_finished_writes`,
   }
 }
 
@@ -91,7 +93,7 @@ const migrations = (options?: PgSyncStorageOptions) => {
         unique (view_name, audience_key, version)
       )`
 
-      yield* sql`create table if not exists ${sql(tables.writeRows)} (
+      yield* sql`create table if not exists ${sql(tables.writeRowsBeforeMutations)} (
         client_id text not null,
         write_id text not null,
         view_name text not null,
@@ -101,13 +103,31 @@ const migrations = (options?: PgSyncStorageOptions) => {
         primary key (client_id, write_id, view_name, audience_key, row_id)
       )`
 
-      yield* sql`create table if not exists ${sql(tables.appliedMutations)} (
+      yield* sql`create table if not exists ${sql(tables.finishedWritesBeforeMutations)} (
         sequence bigserial not null,
         client_id text not null,
         write_id text not null,
         finished_at timestamptz not null,
         primary key (client_id, write_id)
       )`
+    }),
+    "0002_rename_writes_to_mutations": Effect.gen(function* () {
+      const sql = (yield* SqlClient.SqlClient).withoutTransforms()
+
+      yield* sql`alter table ${sql(tables.pendingChanges)} rename column write_id to mutation_id`
+
+      yield* sql`alter table ${sql(tables.writeRowsBeforeMutations)} rename to ${sql(tables.mutationRows)}`
+      yield* sql`alter table ${sql(tables.mutationRows)} rename column write_id to mutation_id`
+      yield* sql`alter index ${sql(`${tables.writeRowsBeforeMutations}_pkey`)}
+        rename to ${sql(`${tables.mutationRows}_pkey`)}`
+
+      yield* sql`alter table ${sql(tables.finishedWritesBeforeMutations)} rename to ${sql(tables.appliedMutations)}`
+      yield* sql`alter table ${sql(tables.appliedMutations)} rename column write_id to mutation_id`
+      yield* sql`alter table ${sql(tables.appliedMutations)} rename column finished_at to applied_at`
+      yield* sql`alter index ${sql(`${tables.finishedWritesBeforeMutations}_pkey`)}
+        rename to ${sql(`${tables.appliedMutations}_pkey`)}`
+      yield* sql`alter sequence ${sql(`${tables.finishedWritesBeforeMutations}_sequence_seq`)}
+        rename to ${sql(`${tables.appliedMutations}_sequence_seq`)}`
     }),
   })
 }
@@ -134,8 +154,8 @@ const makeStorage = (options?: PgSyncStorageOptions) =>
     const pendingChangesTable = sql(tables.pendingChanges)
     const versionCountersTable = sql(tables.versionCounters)
     const rowVersionsTable = sql(tables.rowVersions)
-    const writeRowsTable = sql(tables.writeRows)
-    const finishedWritesTable = sql(tables.appliedMutations)
+    const mutationRowsTable = sql(tables.mutationRows)
+    const appliedMutationsTable = sql(tables.appliedMutations)
 
     const raiseLatestVersion = SqlSchema.findOne({
       Request: Schema.Struct({ ...ViewAudienceKeyRecord.fields, rowCount: Schema.Number }),
@@ -173,16 +193,16 @@ const makeStorage = (options?: PgSyncStorageOptions) =>
       Request: Schema.Struct({ clientId: Schema.String, sequence: Schema.Number }),
       Result: Schema.Struct({ mutationId: Schema.String, sequence: Schema.NumberFromString }),
       execute: (input) => sql`
-        select write_id as "mutationId", sequence::text as "sequence" from ${finishedWritesTable}
+        select mutation_id as "mutationId", sequence::text as "sequence" from ${appliedMutationsTable}
         where client_id = ${input.clientId} and sequence > ${input.sequence}
-        order by ${finishedWritesTable}.sequence`,
+        order by ${appliedMutationsTable}.sequence`,
     })
 
     const findNewestAppliedMutationSequence = SqlSchema.findOne({
       Request: Schema.String,
       Result: Schema.Struct({ sequence: Schema.NumberFromString }),
       execute: (clientId) => sql`
-        select coalesce(max(sequence), 0)::text as "sequence" from ${finishedWritesTable}
+        select coalesce(max(sequence), 0)::text as "sequence" from ${appliedMutationsTable}
         where client_id = ${clientId}`,
     })
 
@@ -204,7 +224,7 @@ const makeStorage = (options?: PgSyncStorageOptions) =>
             }>`
               delete from ${pendingChangesTable}
               where view_name = ${viewAudienceKey.viewName} and audience_key = ${viewAudienceKey.audienceKey}
-              returning row_id as "rowId", client_id as "clientId", write_id as "mutationId"`
+              returning row_id as "rowId", client_id as "clientId", mutation_id as "mutationId"`
 
             const rowIds = Array.dedupe(pendingChanges.map(({ rowId }) => rowId))
 
@@ -226,13 +246,13 @@ const makeStorage = (options?: PgSyncStorageOptions) =>
               on conflict (view_name, audience_key, row_id)
               do update set version = excluded.version, changed_at = excluded.changed_at`
 
-            const writeRows: ReadonlyArray<WriteRowRecord> = Array.getSomes(
+            const mutationRows: ReadonlyArray<MutationRowRecord> = Array.getSomes(
               pendingChanges.map(({ rowId, clientId, mutationId }) =>
                 clientId === null || mutationId === null
                   ? Option.none()
                   : Option.some({
                       client_id: clientId,
-                      write_id: mutationId,
+                      mutation_id: mutationId,
                       view_name: viewAudienceKey.viewName,
                       audience_key: viewAudienceKey.audienceKey,
                       row_id: rowId,
@@ -241,9 +261,9 @@ const makeStorage = (options?: PgSyncStorageOptions) =>
               ),
             )
 
-            if (!Array.isReadonlyArrayNonEmpty(writeRows)) return true
+            if (!Array.isReadonlyArrayNonEmpty(mutationRows)) return true
 
-            yield* sql`insert into ${writeRowsTable} ${sql.insert(writeRows)} on conflict do nothing`
+            yield* sql`insert into ${mutationRowsTable} ${sql.insert(mutationRows)} on conflict do nothing`
 
             return true
           }),
@@ -272,7 +292,7 @@ const makeStorage = (options?: PgSyncStorageOptions) =>
         audience_key: input.change.audience.key,
         row_id: rowId,
         client_id: input.clientId,
-        write_id: input.mutationId,
+        mutation_id: input.mutationId,
       }))
 
     const appliedMutationsWithIds = (input: {
@@ -285,18 +305,18 @@ const makeStorage = (options?: PgSyncStorageOptions) =>
         if (!Array.isReadonlyArrayNonEmpty(mutationIds)) return []
 
         const appliedMutations = yield* sql<{ readonly mutationId: string }>`
-          select write_id as "mutationId" from ${finishedWritesTable}
-          where client_id = ${clientId} and write_id in ${sql.in(mutationIds)}
+          select mutation_id as "mutationId" from ${appliedMutationsTable}
+          where client_id = ${clientId} and mutation_id in ${sql.in(mutationIds)}
           order by sequence`
 
         const changedViewAudiences = yield* sql<ViewAudienceKey & { readonly mutationId: string }>`
-          select write_id as "mutationId", view_name as "viewName", audience_key as "audienceKey"
-          from ${writeRowsTable}
-          where client_id = ${clientId} and write_id in ${sql.in(mutationIds)}
+          select mutation_id as "mutationId", view_name as "viewName", audience_key as "audienceKey"
+          from ${mutationRowsTable}
+          where client_id = ${clientId} and mutation_id in ${sql.in(mutationIds)}
           union
-          select write_id as "mutationId", view_name as "viewName", audience_key as "audienceKey"
+          select mutation_id as "mutationId", view_name as "viewName", audience_key as "audienceKey"
           from ${pendingChangesTable}
-          where client_id = ${clientId} and write_id in ${sql.in(mutationIds)}
+          where client_id = ${clientId} and mutation_id in ${sql.in(mutationIds)}
           order by "viewName", "audienceKey"`
 
         return appliedMutations.map(({ mutationId }) => ({
@@ -309,8 +329,8 @@ const makeStorage = (options?: PgSyncStorageOptions) =>
 
     return SyncStorage.of({
       appendChanges: Effect.fn("PgSyncStorage.appendChanges")(function* ({ changes, clientMutation }) {
-        const clientId = Option.getOrNull(Option.map(clientMutation, (write) => write.clientId))
-        const mutationId = Option.getOrNull(Option.map(clientMutation, (write) => write.mutationId))
+        const clientId = Option.getOrNull(Option.map(clientMutation, (mutation) => mutation.clientId))
+        const mutationId = Option.getOrNull(Option.map(clientMutation, (mutation) => mutation.mutationId))
 
         const records: ReadonlyArray<PendingChangeRecord> = changes.flatMap((change) =>
           pendingChangeRecords({ change, clientId, mutationId }),
@@ -366,32 +386,32 @@ const makeStorage = (options?: PgSyncStorageOptions) =>
         })
       }),
       listSettledMutationIds: Effect.fn("PgSyncStorage.listSettledMutationIds")(function* (input) {
-        const confirmedWrites = yield* sql<{ readonly mutationId: string }>`
-          select write_rows.write_id as "mutationId"
-          from ${writeRowsTable} write_rows
+        const settledMutations = yield* sql<{ readonly mutationId: string }>`
+          select mutation_rows.mutation_id as "mutationId"
+          from ${mutationRowsTable} mutation_rows
           join ${rowVersionsTable} row_versions
-            on row_versions.view_name = write_rows.view_name
-            and row_versions.audience_key = write_rows.audience_key
-            and row_versions.row_id = write_rows.row_id
-          where write_rows.view_name = ${input.view.name}
-            and write_rows.audience_key = ${input.audience.key}
-            and write_rows.client_id = ${input.clientId}
-          group by write_rows.write_id
+            on row_versions.view_name = mutation_rows.view_name
+            and row_versions.audience_key = mutation_rows.audience_key
+            and row_versions.row_id = mutation_rows.row_id
+          where mutation_rows.view_name = ${input.view.name}
+            and mutation_rows.audience_key = ${input.audience.key}
+            and mutation_rows.client_id = ${input.clientId}
+          group by mutation_rows.mutation_id
           having max(row_versions.version) > ${input.cursor} and max(row_versions.version) <= ${input.frameCursor}
-          order by write_rows.write_id`.pipe(SyncStorageError.refail)
+          order by mutation_rows.mutation_id`.pipe(SyncStorageError.refail)
 
-        return confirmedWrites.map(({ mutationId }) => mutationId)
+        return settledMutations.map(({ mutationId }) => mutationId)
       }),
       insertAppliedMutation: Effect.fn("PgSyncStorage.insertAppliedMutation")(function* (clientMutation) {
-        const finishedAt = DateTime.toDateUtc(yield* DateTime.now)
+        const appliedAt = DateTime.toDateUtc(yield* DateTime.now)
 
         yield* sql
           .withTransaction(
             Effect.andThen(
               sql`select pg_advisory_xact_lock(hashtext(${clientMutation.clientId}))`,
               sql`
-                insert into ${finishedWritesTable} (client_id, write_id, finished_at)
-                values (${clientMutation.clientId}, ${clientMutation.mutationId}, ${finishedAt})
+                insert into ${appliedMutationsTable} (client_id, mutation_id, applied_at)
+                values (${clientMutation.clientId}, ${clientMutation.mutationId}, ${appliedAt})
                 on conflict do nothing`,
             ),
           )
@@ -436,8 +456,8 @@ const makeStorage = (options?: PgSyncStorageOptions) =>
           where counters.view_name = newest_deleted.view_name
             and counters.audience_key = newest_deleted.audience_key`.pipe(SyncStorageError.refail)
 
-        yield* sql`delete from ${writeRowsTable} where recorded_at < ${oldestKept}`.pipe(SyncStorageError.refail)
-        yield* sql`delete from ${finishedWritesTable} where finished_at < ${oldestKept}`.pipe(SyncStorageError.refail)
+        yield* sql`delete from ${mutationRowsTable} where recorded_at < ${oldestKept}`.pipe(SyncStorageError.refail)
+        yield* sql`delete from ${appliedMutationsTable} where applied_at < ${oldestKept}`.pipe(SyncStorageError.refail)
       }),
     })
   })

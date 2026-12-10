@@ -1,7 +1,7 @@
 import { PgliteClient } from "@effect/sql-pglite"
 import { expect, it, layer } from "@effect/vitest"
-import { Array, Data, Duration, Effect, Layer, Option, String } from "effect"
-import { SqlClient } from "effect/sql"
+import { Array, Context, Data, Duration, Effect, Layer, Option, String } from "effect"
+import { Migrator, SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
 import { PgSyncStorage } from "../src/server/pg-sync-storage.ts"
 import { SyncStorage } from "../src/server/sync-storage.ts"
@@ -22,8 +22,8 @@ const TestLayer = PgSyncStorage.layer.pipe(
 const reset = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
 
-  yield* sql`truncate sync_pending_changes, sync_version_counters, sync_row_versions, sync_write_rows,
-    sync_finished_writes`.pipe(Effect.orDie)
+  yield* sql`truncate sync_pending_changes, sync_version_counters, sync_row_versions, sync_mutation_rows,
+    sync_applied_mutations`.pipe(Effect.orDie)
 })
 
 const recordNoteChanges = (input: {
@@ -315,7 +315,7 @@ layer(TestLayer)("PgSyncStorage", (it) => {
     }),
   )
 
-  it.effect("the first migration creates the sync tables, and records itself", () =>
+  it.effect("the migrations create the sync tables", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient
 
@@ -325,16 +325,72 @@ layer(TestLayer)("PgSyncStorage", (it) => {
         order by table_name`.pipe(Effect.orDie)
 
       expect(tables.map(({ tableName }) => tableName)).toEqual([
-        "sync_finished_writes",
+        "sync_applied_mutations",
         "sync_migrations",
+        "sync_mutation_rows",
         "sync_pending_changes",
         "sync_row_versions",
         "sync_version_counters",
-        "sync_write_rows",
       ])
     }),
   )
 })
+
+const createTablesBeforeMutations = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient
+
+  yield* sql`create table sync_pending_changes (
+    id bigserial primary key, view_name text not null, audience_key text not null, row_id text not null,
+    client_id text, write_id text)`
+  yield* sql`create index sync_pending_changes_view_audience on sync_pending_changes (view_name, audience_key)`
+  yield* sql`create table sync_version_counters (
+    view_name text not null, audience_key text not null, latest_version bigint not null,
+    purged_version bigint not null default 0, primary key (view_name, audience_key))`
+  yield* sql`create table sync_row_versions (
+    view_name text not null, audience_key text not null, row_id text not null, version bigint not null,
+    changed_at timestamptz not null, primary key (view_name, audience_key, row_id),
+    unique (view_name, audience_key, version))`
+  yield* sql`create table sync_write_rows (
+    client_id text not null, write_id text not null, view_name text not null, audience_key text not null,
+    row_id text not null, recorded_at timestamptz not null,
+    primary key (client_id, write_id, view_name, audience_key, row_id))`
+  yield* sql`create table sync_finished_writes (
+    sequence bigserial not null, client_id text not null, write_id text not null,
+    finished_at timestamptz not null, primary key (client_id, write_id))`
+
+  yield* sql`insert into sync_version_counters values ('Notes', 'org_1', 1, 0)`
+  yield* sql`insert into sync_row_versions values ('Notes', 'org_1', 'note_1', 1, now())`
+  yield* sql`insert into sync_write_rows values ('client_1', 'write_1', 'Notes', 'org_1', 'note_1', now())`
+  yield* sql`insert into sync_finished_writes (client_id, write_id, finished_at) values ('client_1', 'write_1', now())`
+})
+
+it.effect("a database from before the mutation rename keeps its applied mutations", () =>
+  Effect.gen(function* () {
+    yield* Migrator.make({})({
+      loader: Migrator.fromRecord({ "0001_create_tables": createTablesBeforeMutations }),
+      table: "sync_migrations",
+    }).pipe(Effect.orDie)
+
+    const syncStorage = Context.get(yield* Layer.build(PgSyncStorage.layer), SyncStorage)
+
+    expect(yield* syncStorage.listAppliedMutations({ clientId, mutationIds: ["write_1"] })).toEqual([
+      { mutationId: "write_1", changedViewAudiences: [{ viewName: "Notes", audienceKey: "org_1" }] },
+    ])
+    expect(
+      yield* syncStorage.listSettledMutationIds({
+        ...notesForOrganizationOne,
+        clientId,
+        cursor: firstSyncVersion,
+        frameCursor: SyncVersion.make(1),
+      }),
+    ).toEqual(["write_1"])
+    expect(yield* syncStorage.getAppliedMutationSequence(clientId)).toBe(1)
+
+    yield* syncStorage.insertAppliedMutation({ clientId, mutationId: "write_2" })
+
+    expect(yield* syncStorage.getAppliedMutationSequence(clientId)).toBe(2)
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(PgliteClient.layer(), SyncReactivity.layerMemory))),
+)
 
 it("a table prefix that Postgres would cut or read as a schema is refused", () => {
   expect(() => PgSyncStorage.layerPrefixed({ prefix: "app.sync" })).toThrow()

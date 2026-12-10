@@ -27,8 +27,8 @@ const TestLayer = AppSyncServerLayer.pipe(
 const reset = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
 
-  yield* sql`truncate sync_pending_changes, sync_version_counters, sync_row_versions, sync_write_rows,
-    sync_finished_writes`.pipe(Effect.orDie)
+  yield* sql`truncate sync_pending_changes, sync_version_counters, sync_row_versions, sync_mutation_rows,
+    sync_applied_mutations`.pipe(Effect.orDie)
 })
 
 const listNoteVersions = Effect.gen(function* () {
