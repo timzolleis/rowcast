@@ -334,6 +334,19 @@ layer(TestLayer)("PgSyncStorage", (it) => {
       ])
     }),
   )
+
+  it.effect("the migrations put nothing in public", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient
+
+      const objectsInPublic = yield* sql<{ readonly name: string }>`
+        select relname as "name" from pg_class
+        join pg_namespace on pg_namespace.oid = pg_class.relnamespace
+        where pg_namespace.nspname = 'public'`.pipe(Effect.orDie)
+
+      expect(objectsInPublic).toEqual([])
+    }),
+  )
 })
 
 const createTablesBeforeMutations = Effect.gen(function* () {
@@ -436,4 +449,34 @@ it.effect("with a schema, a prefix and a client that transforms names, storage k
       ),
     ),
   ),
+)
+
+const syncStorageInSchema = (schema: string) =>
+  Effect.map(Layer.build(PgSyncStorage.layerOptions({ schema })), Context.get(SyncStorage))
+
+it.effect("two storages in one database, each in its own schema, do not touch each other's rows", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    const ordersStorage = yield* syncStorageInSchema("rowcast_orders")
+    const billingStorage = yield* syncStorageInSchema("rowcast_billing")
+
+    yield* ordersStorage.appendChanges({
+      changes: [{ ...notesForOrganizationOne, ids: ["note_1", "note_2"] }],
+      clientMutation: Option.some({ clientId, mutationId: "mutation_1" }),
+    })
+    yield* ordersStorage.insertAppliedMutation({ clientId, mutationId: "mutation_1" })
+
+    const billingRowCounts = yield* sql<{ readonly rowCount: number }>`
+      select (select count(*) from rowcast_billing.pending_changes)::int
+        + (select count(*) from rowcast_billing.version_counters)::int
+        + (select count(*) from rowcast_billing.row_versions)::int
+        + (select count(*) from rowcast_billing.mutation_rows)::int
+        + (select count(*) from rowcast_billing.applied_mutations)::int as "rowCount"`.pipe(Effect.orDie)
+
+    expect(yield* ordersStorage.getLatestVersion(notesForOrganizationOne)).toBe(2)
+    expect(yield* ordersStorage.getAppliedMutationSequence(clientId)).toBe(1)
+    expect(billingRowCounts).toEqual([{ rowCount: 0 }])
+    expect(yield* billingStorage.getLatestVersion(notesForOrganizationOne)).toBe(firstSyncVersion)
+    expect(yield* billingStorage.getAppliedMutationSequence(clientId)).toBe(0)
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(PgliteClient.layer(), SyncReactivity.layerMemory))),
 )
