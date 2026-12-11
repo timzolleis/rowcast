@@ -20,7 +20,7 @@ it.effect("maintenance numbers a change whose numbering never ran, and deletes v
     const sql = yield* SqlClient.SqlClient
     const syncStorage = yield* SyncStorage
 
-    yield* sql`insert into sync_pending_changes (view_name, audience_key, row_id)
+    yield* sql`insert into rowcast.pending_changes (view_name, audience_key, row_id)
       values ('Notes', 'Organization:org_1', 'note_1')`.pipe(Effect.orDie)
 
     const listVersions = syncStorage.listRowVersionsAfter({

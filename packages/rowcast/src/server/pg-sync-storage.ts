@@ -1,11 +1,12 @@
 import { Array, Data, DateTime, Effect, Layer, Option, Order, Schema } from "effect"
 import { Migrator, SqlClient, SqlSchema } from "effect/sql"
+import type { SqlError } from "effect/sql"
 import { SyncStorage, SyncStorageError } from "./sync-storage.ts"
 import { clientSyncKey, SyncReactivity, viewAudienceSyncKey } from "./sync-reactivity.ts"
 import type { ViewChange } from "./sync-storage.ts"
+import { syncTablePlacement } from "./sync-table-placement.ts"
+import type { SyncTablePlacement, SyncTablePlacementOptions } from "./sync-table-placement.ts"
 import { SyncVersion } from "../sync-version.ts"
-
-export type PgSyncStorageOptions = { readonly prefix?: string | undefined }
 
 type ViewAudienceKey = { readonly viewName: string; readonly audienceKey: string }
 
@@ -26,38 +27,20 @@ type PendingChangeRecord = {
   readonly mutation_id: string | null
 }
 
-const defaultPrefix = "sync"
-
-const isTablePrefix = Schema.is(Schema.String.check(Schema.isPattern(/^[a-z_][a-z0-9_]{0,27}$/)))
-
-export class SyncTablePrefixRefused extends Data.TaggedError("SyncTablePrefixRefused")<{ readonly prefix: string }> {
-  override readonly message = "A table prefix is lowercase letters, digits and underscores, at most 28 characters."
+export class SyncSchemaCreationRefused extends Data.TaggedError("SyncSchemaCreationRefused")<{
+  readonly schema: string
+  readonly cause: SqlError.AuthorizationError
+}> {
+  override readonly message = `rowcast: the schema "${this.schema}" does not exist, and this role lacks the CREATE right on the database to create it. Create the schema with a role that has it, or place rowcast in a schema this role owns: PgSyncStorage.layerOptions({ schema, prefix }).`
 }
 
 const SyncVersionFromText = Schema.NumberFromString.pipe(Schema.decodeTo(SyncVersion))
 
 const ViewAudienceKeyRecord = Schema.Struct({ viewName: Schema.String, audienceKey: Schema.String })
 
-const tableNames = (options?: PgSyncStorageOptions) => {
-  const prefix = options?.prefix ?? defaultPrefix
-
-  if (!isTablePrefix(prefix)) throw new SyncTablePrefixRefused({ prefix })
-
-  return {
-    migrations: `${prefix}_migrations`,
-    pendingChanges: `${prefix}_pending_changes`,
-    pendingChangesIndex: `${prefix}_pending_changes_view_audience`,
-    versionCounters: `${prefix}_version_counters`,
-    rowVersions: `${prefix}_row_versions`,
-    mutationRows: `${prefix}_mutation_rows`,
-    appliedMutations: `${prefix}_applied_mutations`,
-    writeRowsBeforeMutations: `${prefix}_write_rows`,
-    finishedWritesBeforeMutations: `${prefix}_finished_writes`,
-  }
-}
-
-const migrations = (options?: PgSyncStorageOptions) => {
-  const tables = tableNames(options)
+const migrations = (placement: SyncTablePlacement) => {
+  const tables = placement.qualifiedNames
+  const localNames = placement.localNames
 
   return Migrator.fromRecord({
     "0001_create_tables": Effect.gen(function* () {
@@ -72,7 +55,7 @@ const migrations = (options?: PgSyncStorageOptions) => {
         write_id text
       )`
 
-      yield* sql`create index if not exists ${sql(tables.pendingChangesIndex)}
+      yield* sql`create index if not exists ${sql(localNames.pendingChangesIndex)}
         on ${sql(tables.pendingChanges)} (view_name, audience_key)`
 
       yield* sql`create table if not exists ${sql(tables.versionCounters)} (
@@ -116,25 +99,51 @@ const migrations = (options?: PgSyncStorageOptions) => {
 
       yield* sql`alter table ${sql(tables.pendingChanges)} rename column write_id to mutation_id`
 
-      yield* sql`alter table ${sql(tables.writeRowsBeforeMutations)} rename to ${sql(tables.mutationRows)}`
+      yield* sql`alter table ${sql(tables.writeRowsBeforeMutations)} rename to ${sql(localNames.mutationRows)}`
       yield* sql`alter table ${sql(tables.mutationRows)} rename column write_id to mutation_id`
-      yield* sql`alter index ${sql(`${tables.writeRowsBeforeMutations}_pkey`)}
-        rename to ${sql(`${tables.mutationRows}_pkey`)}`
+      yield* sql`alter index ${sql(tables.writeRowsKeyBeforeMutations)} rename to ${sql(localNames.mutationRowsKey)}`
 
-      yield* sql`alter table ${sql(tables.finishedWritesBeforeMutations)} rename to ${sql(tables.appliedMutations)}`
+      yield* sql`alter table ${sql(tables.finishedWritesBeforeMutations)} rename to ${sql(localNames.appliedMutations)}`
       yield* sql`alter table ${sql(tables.appliedMutations)} rename column write_id to mutation_id`
       yield* sql`alter table ${sql(tables.appliedMutations)} rename column finished_at to applied_at`
-      yield* sql`alter index ${sql(`${tables.finishedWritesBeforeMutations}_pkey`)}
-        rename to ${sql(`${tables.appliedMutations}_pkey`)}`
-      yield* sql`alter sequence ${sql(`${tables.finishedWritesBeforeMutations}_sequence_seq`)}
-        rename to ${sql(`${tables.appliedMutations}_sequence_seq`)}`
+      yield* sql`alter index ${sql(tables.finishedWritesKeyBeforeMutations)}
+        rename to ${sql(localNames.appliedMutationsKey)}`
+      yield* sql`alter sequence ${sql(tables.finishedWritesSequenceBeforeMutations)}
+        rename to ${sql(localNames.appliedMutationsSequence)}`
     }),
   })
 }
 
-const runMigrations = (options?: PgSyncStorageOptions) =>
+const schemaExists = (schema: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    const schemas = yield* sql`select 1 from pg_namespace where nspname = ${schema}`
+
+    return schemas.length > 0
+  })
+
+const createSchemaWhenMissing = (schema: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+
+    if (yield* schemaExists(schema)) return
+
+    yield* sql`create schema ${sql(schema)}`.pipe(
+      Effect.catch((error) =>
+        Effect.flatMap(schemaExists(schema), (createdMeanwhile) =>
+          createdMeanwhile ? Effect.void : Effect.fail(error),
+        ),
+      ),
+      Effect.catchReason("SqlError", "AuthorizationError", (authorizationError) =>
+        Effect.fail(new SyncSchemaCreationRefused({ schema, cause: authorizationError })),
+      ),
+    )
+  })
+
+const runMigrations = (placement: SyncTablePlacement) =>
   Effect.flatMap(Effect.service(SqlClient.SqlClient), (sql) =>
-    Migrator.make({})({ loader: migrations(options), table: tableNames(options).migrations }).pipe(
+    createSchemaWhenMissing(placement.schema).pipe(
+      Effect.andThen(Migrator.make({})({ loader: migrations(placement), table: placement.qualifiedNames.migrations })),
       Effect.provideService(SqlClient.SqlClient, sql.withoutTransforms()),
       Effect.asVoid,
       Effect.orDie,
@@ -146,11 +155,11 @@ const viewAudienceKeyOrder = Order.combine(
   Order.mapInput(Order.String, (viewAudienceKey: ViewAudienceKey) => viewAudienceKey.audienceKey),
 )
 
-const makeStorage = (options?: PgSyncStorageOptions) =>
+const makeStorage = (placement: SyncTablePlacement) =>
   Effect.gen(function* () {
     const sql = (yield* SqlClient.SqlClient).withoutTransforms()
     const syncReactivity = yield* SyncReactivity
-    const tables = tableNames(options)
+    const tables = placement.qualifiedNames
     const pendingChangesTable = sql(tables.pendingChanges)
     const versionCountersTable = sql(tables.versionCounters)
     const rowVersionsTable = sql(tables.rowVersions)
@@ -462,25 +471,19 @@ const makeStorage = (options?: PgSyncStorageOptions) =>
     })
   })
 
-const layerMigrations = (options?: PgSyncStorageOptions): Layer.Layer<never, never, SqlClient.SqlClient> => {
-  tableNames(options)
-
-  return Layer.effectDiscard(runMigrations(options))
-}
+const layerMigrations = (options?: SyncTablePlacementOptions): Layer.Layer<never, never, SqlClient.SqlClient> =>
+  Layer.effectDiscard(runMigrations(syncTablePlacement(options)))
 
 const layerStorage = (
-  options?: PgSyncStorageOptions,
-): Layer.Layer<SyncStorage, never, SqlClient.SqlClient | SyncReactivity> => {
-  tableNames(options)
+  options?: SyncTablePlacementOptions,
+): Layer.Layer<SyncStorage, never, SqlClient.SqlClient | SyncReactivity> =>
+  Layer.effect(SyncStorage, makeStorage(syncTablePlacement(options)))
 
-  return Layer.effect(SyncStorage, makeStorage(options))
-}
-
-const layerPrefixed = (
-  options: PgSyncStorageOptions,
+const layerOptions = (
+  options: SyncTablePlacementOptions,
 ): Layer.Layer<SyncStorage, never, SqlClient.SqlClient | SyncReactivity> =>
   layerStorage(options).pipe(Layer.provide(layerMigrations(options)))
 
-const layer = layerPrefixed({})
+const layer = layerOptions({})
 
-export const PgSyncStorage = { layer, layerPrefixed, layerMigrations, layerStorage }
+export const PgSyncStorage = { layer, layerOptions, layerMigrations, layerStorage }

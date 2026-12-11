@@ -147,7 +147,7 @@ describe.skipIf(postgresUrl === undefined)("PgSyncStorage with concurrent writer
             .map(({ id }) => id)
 
           const [pendingChanges] = yield* sql<{ readonly count: number }>`
-            select count(*)::int as "count" from sync_pending_changes`.pipe(Effect.orDie)
+            select count(*)::int as "count" from rowcast.pending_changes`.pipe(Effect.orDie)
 
           expect(staleNoteIds).toEqual([])
           expect(pendingChanges?.count).toBe(0)

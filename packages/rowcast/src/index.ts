@@ -27,7 +27,7 @@ export type { SyncEndpointOptions } from "./rowcast.ts"
 
 export { PgSyncStorage } from "./server/pg-sync-storage.ts"
 
-export type { PgSyncStorageOptions } from "./server/pg-sync-storage.ts"
+export type { SyncTablePlacementOptions } from "./server/sync-table-placement.ts"
 
 export { SyncMaintenance } from "./server/sync-maintenance.ts"
 

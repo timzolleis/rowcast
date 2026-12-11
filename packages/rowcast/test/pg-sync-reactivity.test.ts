@@ -5,6 +5,7 @@ import { Client } from "pg"
 import { describe } from "vitest"
 import type { Reactivity } from "effect/reactivity"
 import { PgSyncReactivity } from "../src/server/pg-sync-reactivity.ts"
+import type { SyncTablePlacementOptions } from "../src/server/sync-table-placement.ts"
 import { everyStreamSyncKey, SyncReactivity, viewAudienceSyncKey } from "../src/server/sync-reactivity.ts"
 
 const postgresUrl = process.env.SYNC_TEST_POSTGRES_URL
@@ -34,10 +35,10 @@ const scratchDatabaseUrl = Effect.gen(function* () {
   return databaseUrl.toString()
 })
 
-const serverSyncReactivity = (databaseUrl: string) =>
+const serverSyncReactivity = (databaseUrl: string, placement: SyncTablePlacementOptions = {}) =>
   Effect.map(
     Layer.build(
-      PgSyncReactivity.layer.pipe(
+      PgSyncReactivity.layerOptions(placement).pipe(
         Layer.provide(PgClient.layer({ url: Redacted.make(databaseUrl), maxConnections: 4 })),
       ),
     ),
@@ -125,6 +126,29 @@ describe.skipIf(postgresUrl === undefined)("PgSyncReactivity", () => {
           yield* secondServer.invalidate([doneMarkerKey])
 
           expect(yield* takeUntilMarker(firstInvalidations)).toEqual([notesForOrganizationOne, doneMarkerKey])
+        }),
+      ),
+    30_000,
+  )
+
+  it.live(
+    "an invalidation reaches only the servers with the same placement",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { databaseUrl, firstServer, secondServer } = yield* twoServers
+          const firstOrdersServer = yield* serverSyncReactivity(databaseUrl, { schema: "rowcast_orders" })
+          const secondOrdersServer = yield* serverSyncReactivity(databaseUrl, { schema: "rowcast_orders" })
+          const secondInvalidations = yield* invalidatedKeys(secondServer, [notesForOrganizationOne, doneMarkerKey])
+          const secondOrdersInvalidations = yield* invalidatedKeys(secondOrdersServer, [notesForOrganizationOne])
+
+          yield* firstOrdersServer.invalidate([notesForOrganizationOne])
+
+          expect(yield* Queue.take(secondOrdersInvalidations)).toEqual(notesForOrganizationOne)
+
+          yield* firstServer.invalidate([doneMarkerKey])
+
+          expect(yield* takeUntilMarker(secondInvalidations)).toEqual([doneMarkerKey])
         }),
       ),
     30_000,

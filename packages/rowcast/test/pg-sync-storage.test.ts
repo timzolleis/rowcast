@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs"
 import { PgliteClient } from "@effect/sql-pglite"
 import { expect, it, layer } from "@effect/vitest"
 import { Array, Context, Data, Duration, Effect, Layer, Option, String } from "effect"
@@ -22,8 +23,8 @@ const TestLayer = PgSyncStorage.layer.pipe(
 const reset = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
 
-  yield* sql`truncate sync_pending_changes, sync_version_counters, sync_row_versions, sync_mutation_rows,
-    sync_applied_mutations`.pipe(Effect.orDie)
+  yield* sql`truncate rowcast.pending_changes, rowcast.version_counters, rowcast.row_versions, rowcast.mutation_rows,
+    rowcast.applied_mutations`.pipe(Effect.orDie)
 })
 
 const recordNoteChanges = (input: {
@@ -172,7 +173,7 @@ layer(TestLayer)("PgSyncStorage", (it) => {
       const sql = yield* SqlClient.SqlClient
       const syncStorage = yield* SyncStorage
 
-      yield* sql`insert into sync_pending_changes (view_name, audience_key, row_id)
+      yield* sql`insert into rowcast.pending_changes (view_name, audience_key, row_id)
         values ('Notes', 'org_1', 'note_1')`.pipe(Effect.orDie)
 
       expect(yield* listNoteVersions({ cursor: 0, limit: 10 })).toEqual([])
@@ -190,9 +191,9 @@ layer(TestLayer)("PgSyncStorage", (it) => {
       const sql = yield* SqlClient.SqlClient
       const syncStorage = yield* SyncStorage
 
-      yield* sql`alter table sync_version_counters rename to sync_version_counters_away`.pipe(Effect.orDie)
+      yield* sql`alter table rowcast.version_counters rename to version_counters_away`.pipe(Effect.orDie)
       yield* recordNoteChanges({ ids: ["note_1"], mutationId: Option.none() })
-      yield* sql`alter table sync_version_counters_away rename to sync_version_counters`.pipe(Effect.orDie)
+      yield* sql`alter table rowcast.version_counters_away rename to version_counters`.pipe(Effect.orDie)
 
       const versionsBeforeUpkeep = yield* listNoteVersions({ cursor: 0, limit: 10 })
 
@@ -315,23 +316,36 @@ layer(TestLayer)("PgSyncStorage", (it) => {
     }),
   )
 
-  it.effect("the migrations create the sync tables", () =>
+  it.effect("the migrations create the sync tables in the schema rowcast", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient
 
       const tables = yield* sql<{ readonly tableName: string }>`
         select table_name as "tableName" from information_schema.tables
-        where table_schema = 'public' and table_name like 'sync%'
+        where table_schema = 'rowcast'
         order by table_name`.pipe(Effect.orDie)
 
       expect(tables.map(({ tableName }) => tableName)).toEqual([
-        "sync_applied_mutations",
-        "sync_migrations",
-        "sync_mutation_rows",
-        "sync_pending_changes",
-        "sync_row_versions",
-        "sync_version_counters",
+        "applied_mutations",
+        "migrations",
+        "mutation_rows",
+        "pending_changes",
+        "row_versions",
+        "version_counters",
       ])
+    }),
+  )
+
+  it.effect("the migrations put nothing in public", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient
+
+      const objectsInPublic = yield* sql<{ readonly name: string }>`
+        select relname as "name" from pg_class
+        join pg_namespace on pg_namespace.oid = pg_class.relnamespace
+        where pg_namespace.nspname = 'public'`.pipe(Effect.orDie)
+
+      expect(objectsInPublic).toEqual([])
     }),
   )
 })
@@ -364,40 +378,46 @@ const createTablesBeforeMutations = Effect.gen(function* () {
   yield* sql`insert into sync_finished_writes (client_id, write_id, finished_at) values ('client_1', 'write_1', now())`
 })
 
-it.effect("a database from before the mutation rename keeps its applied mutations", () =>
-  Effect.gen(function* () {
-    yield* Migrator.make({})({
-      loader: Migrator.fromRecord({ "0001_create_tables": createTablesBeforeMutations }),
-      table: "sync_migrations",
-    }).pipe(Effect.orDie)
+it.effect(
+  "a database from before the mutation rename, placed in public with the prefix sync, keeps its applied mutations",
+  () =>
+    Effect.gen(function* () {
+      yield* Migrator.make({})({
+        loader: Migrator.fromRecord({ "0001_create_tables": createTablesBeforeMutations }),
+        table: "sync_migrations",
+      }).pipe(Effect.orDie)
 
-    const syncStorage = Context.get(yield* Layer.build(PgSyncStorage.layer), SyncStorage)
+      const syncStorage = Context.get(
+        yield* Layer.build(PgSyncStorage.layerOptions({ schema: "public", prefix: "sync" })),
+        SyncStorage,
+      )
 
-    expect(yield* syncStorage.listAppliedMutations({ clientId, mutationIds: ["write_1"] })).toEqual([
-      { mutationId: "write_1", changedViewAudiences: [{ viewName: "Notes", audienceKey: "org_1" }] },
-    ])
-    expect(
-      yield* syncStorage.listSettledMutationIds({
-        ...notesForOrganizationOne,
-        clientId,
-        cursor: firstSyncVersion,
-        frameCursor: SyncVersion.make(1),
-      }),
-    ).toEqual(["write_1"])
-    expect(yield* syncStorage.getAppliedMutationSequence(clientId)).toBe(1)
+      expect(yield* syncStorage.listAppliedMutations({ clientId, mutationIds: ["write_1"] })).toEqual([
+        { mutationId: "write_1", changedViewAudiences: [{ viewName: "Notes", audienceKey: "org_1" }] },
+      ])
+      expect(
+        yield* syncStorage.listSettledMutationIds({
+          ...notesForOrganizationOne,
+          clientId,
+          cursor: firstSyncVersion,
+          frameCursor: SyncVersion.make(1),
+        }),
+      ).toEqual(["write_1"])
+      expect(yield* syncStorage.getAppliedMutationSequence(clientId)).toBe(1)
 
-    yield* syncStorage.insertAppliedMutation({ clientId, mutationId: "write_2" })
+      yield* syncStorage.insertAppliedMutation({ clientId, mutationId: "write_2" })
 
-    expect(yield* syncStorage.getAppliedMutationSequence(clientId)).toBe(2)
-  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(PgliteClient.layer(), SyncReactivity.layerMemory))),
+      expect(yield* syncStorage.getAppliedMutationSequence(clientId)).toBe(2)
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(PgliteClient.layer(), SyncReactivity.layerMemory))),
 )
 
-it("a table prefix that Postgres would cut or read as a schema is refused", () => {
-  expect(() => PgSyncStorage.layerPrefixed({ prefix: "app.sync" })).toThrow()
-  expect(() => PgSyncStorage.layerPrefixed({ prefix: "a_prefix_far_too_long_for_postgres_names" })).toThrow()
+it("a placement that Postgres would cut or read as a qualified name is refused when the layer is made", () => {
+  expect(() => PgSyncStorage.layerOptions({ schema: "app.sync" })).toThrow("lowercase letters")
+  expect(() => PgSyncStorage.layerStorage({ prefix: "a_prefix_far_too_long_for_postgres_names" })).toThrow("63 bytes")
+  expect(() => PgSyncStorage.layerMigrations({ schema: "Rowcast" })).toThrow("lowercase letters")
 })
 
-it.effect("with a prefix and a client that transforms names, storage keeps its own tables and columns", () =>
+it.effect("with a schema, a prefix and a client that transforms names, storage keeps its own tables and columns", () =>
   Effect.gen(function* () {
     const sql = (yield* SqlClient.SqlClient).withoutTransforms()
     const syncStorage = yield* SyncStorage
@@ -409,7 +429,7 @@ it.effect("with a prefix and a client that transforms names, storage keeps its o
 
     const tables = yield* sql<{ readonly table_name: string }>`
       select table_name from information_schema.tables
-      where table_schema = 'public' and table_name like 'rowcast%'
+      where table_schema = 'app_sync'
       order by table_name`.pipe(Effect.orDie)
 
     expect(tables.map((table) => table.table_name)).toContain("rowcast_row_versions")
@@ -420,7 +440,7 @@ it.effect("with a prefix and a client that transforms names, storage keeps its o
     ).toEqual([{ rowId: "note_1", version: 1 }])
   }).pipe(
     Effect.provide(
-      PgSyncStorage.layerPrefixed({ prefix: "rowcast" }).pipe(
+      PgSyncStorage.layerOptions({ schema: "app_sync", prefix: "rowcast" }).pipe(
         Layer.provideMerge(
           Layer.mergeAll(
             PgliteClient.layer({ transformQueryNames: String.snakeToCamel, transformResultNames: String.snakeToCamel }),
@@ -430,4 +450,74 @@ it.effect("with a prefix and a client that transforms names, storage keeps its o
       ),
     ),
   ),
+)
+
+const readmeMoveSql = Effect.sync(() => {
+  const readme = readFileSync(new URL("../../../README.md", import.meta.url), "utf8")
+  const moveSql = /```sql\n([\s\S]*?)```/.exec(readme)?.[1]
+
+  if (moveSql === undefined) throw new Error("the README has no sql block")
+
+  return moveSql
+})
+
+it.effect("a database from before the schema rowcast, moved with the README's SQL, keeps its rows", () =>
+  Effect.gen(function* () {
+    const pgliteClient = yield* PgliteClient.PgliteClient
+    const moveSql = yield* readmeMoveSql
+
+    yield* Migrator.make({})({
+      loader: Migrator.fromRecord({ "0001_create_tables": createTablesBeforeMutations }),
+      table: "sync_migrations",
+    }).pipe(Effect.orDie)
+
+    yield* Effect.promise(() => pgliteClient.pglite.exec(moveSql))
+
+    const objectsInPublic = yield* pgliteClient<{ readonly name: string }>`
+      select relname as "name" from pg_class
+      join pg_namespace on pg_namespace.oid = pg_class.relnamespace
+      where pg_namespace.nspname = 'public'`.pipe(Effect.orDie)
+
+    const syncStorage = Context.get(yield* Layer.build(PgSyncStorage.layer), SyncStorage)
+
+    expect(objectsInPublic).toEqual([])
+    expect(yield* syncStorage.getLatestVersion(notesForOrganizationOne)).toBe(1)
+    expect(yield* syncStorage.listAppliedMutations({ clientId, mutationIds: ["write_1"] })).toEqual([
+      { mutationId: "write_1", changedViewAudiences: [{ viewName: "Notes", audienceKey: "org_1" }] },
+    ])
+
+    yield* syncStorage.insertAppliedMutation({ clientId, mutationId: "write_2" })
+
+    expect(yield* syncStorage.getAppliedMutationSequence(clientId)).toBe(2)
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(PgliteClient.layer(), SyncReactivity.layerMemory))),
+)
+
+const syncStorageInSchema = (schema: string) =>
+  Effect.map(Layer.build(PgSyncStorage.layerOptions({ schema })), Context.get(SyncStorage))
+
+it.effect("two storages in one database, each in its own schema, do not touch each other's rows", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    const ordersStorage = yield* syncStorageInSchema("rowcast_orders")
+    const billingStorage = yield* syncStorageInSchema("rowcast_billing")
+
+    yield* ordersStorage.appendChanges({
+      changes: [{ ...notesForOrganizationOne, ids: ["note_1", "note_2"] }],
+      clientMutation: Option.some({ clientId, mutationId: "mutation_1" }),
+    })
+    yield* ordersStorage.insertAppliedMutation({ clientId, mutationId: "mutation_1" })
+
+    const billingRowCounts = yield* sql<{ readonly rowCount: number }>`
+      select (select count(*) from rowcast_billing.pending_changes)::int
+        + (select count(*) from rowcast_billing.version_counters)::int
+        + (select count(*) from rowcast_billing.row_versions)::int
+        + (select count(*) from rowcast_billing.mutation_rows)::int
+        + (select count(*) from rowcast_billing.applied_mutations)::int as "rowCount"`.pipe(Effect.orDie)
+
+    expect(yield* ordersStorage.getLatestVersion(notesForOrganizationOne)).toBe(2)
+    expect(yield* ordersStorage.getAppliedMutationSequence(clientId)).toBe(1)
+    expect(billingRowCounts).toEqual([{ rowCount: 0 }])
+    expect(yield* billingStorage.getLatestVersion(notesForOrganizationOne)).toBe(firstSyncVersion)
+    expect(yield* billingStorage.getAppliedMutationSequence(clientId)).toBe(0)
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(PgliteClient.layer(), SyncReactivity.layerMemory))),
 )
