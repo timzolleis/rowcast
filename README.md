@@ -531,6 +531,6 @@ SYNC_TEST_POSTGRES_URL=postgres://user:password@localhost:5432/postgres pnpm tes
 
 Versions come from [changesets](https://github.com/changesets/changesets), in beta mode (`.changeset/pre.json`).
 
-1. A change that users see gets a changeset: `pnpm changeset`, committed with the change.
+1. A change that users see gets a changeset: `pnpm changeset`, committed with the change. It goes in `.changeset/`, never `.changeset/pre/`: that folder holds changesets a beta release already consumed, and the release ignores them.
 2. On `main`, the Release workflow opens a "Version Packages" pull request that bumps the version and writes the changelog.
 3. Merging that pull request publishes to npm, through npm's trusted publishing: no token is stored.
