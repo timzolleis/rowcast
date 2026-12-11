@@ -3,8 +3,9 @@ import type { PgConnection } from "@effect/sql-pg"
 import { Deferred, Effect, Layer, Option, Predicate, Queue, Schedule, Schema } from "effect"
 import { Reactivity } from "effect/reactivity"
 import { everyStreamSyncKey, SyncReactivity } from "./sync-reactivity.ts"
+import { syncTablePlacement } from "./sync-table-placement.ts"
+import type { SyncTablePlacementOptions } from "./sync-table-placement.ts"
 
-const invalidationChannel = "rowcast_sync_invalidation"
 const payloadByteLimit = 7999
 
 const reconnectSchedule = Schedule.min([Schedule.exponential("100 millis"), Schedule.spaced("5 seconds")])
@@ -65,8 +66,7 @@ const sendableKeys = (keys: ReactivityKeys): ReadonlyArray<string> =>
         ...(keys[key] ?? []).filter(isSendableKey).map((id) => `${key}:${String(id)}`),
       ])
 
-const layer = Layer.effect(
-  SyncReactivity,
+const makeReactivity = (invalidationChannel: string) =>
   Effect.gen(function* () {
     const pgClient = yield* PgClient.PgClient
     const localReactivity = yield* Reactivity.make
@@ -131,7 +131,11 @@ const layer = Layer.effect(
       },
       mutation: (keys, effect) => Effect.tap(effect, invalidate(keys)),
     })
-  }),
-)
+  })
 
-export const PgSyncReactivity = { layer }
+const layerOptions = (options: SyncTablePlacementOptions): Layer.Layer<SyncReactivity, never, PgClient.PgClient> =>
+  Layer.effect(SyncReactivity, makeReactivity(syncTablePlacement(options).invalidationChannel))
+
+const layer = layerOptions({})
+
+export const PgSyncReactivity = { layer, layerOptions }
