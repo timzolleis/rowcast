@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs"
 import { PgliteClient } from "@effect/sql-pglite"
 import { expect, it, layer } from "@effect/vitest"
 import { Array, Context, Data, Duration, Effect, Layer, Option, String } from "effect"
@@ -449,6 +450,46 @@ it.effect("with a schema, a prefix and a client that transforms names, storage k
       ),
     ),
   ),
+)
+
+const readmeMoveSql = Effect.sync(() => {
+  const readme = readFileSync(new URL("../../../README.md", import.meta.url), "utf8")
+  const moveSql = /```sql\n([\s\S]*?)```/.exec(readme)?.[1]
+
+  if (moveSql === undefined) throw new Error("the README has no sql block")
+
+  return moveSql
+})
+
+it.effect("a database from before the schema rowcast, moved with the README's SQL, keeps its rows", () =>
+  Effect.gen(function* () {
+    const pgliteClient = yield* PgliteClient.PgliteClient
+    const moveSql = yield* readmeMoveSql
+
+    yield* Migrator.make({})({
+      loader: Migrator.fromRecord({ "0001_create_tables": createTablesBeforeMutations }),
+      table: "sync_migrations",
+    }).pipe(Effect.orDie)
+
+    yield* Effect.promise(() => pgliteClient.pglite.exec(moveSql))
+
+    const objectsInPublic = yield* pgliteClient<{ readonly name: string }>`
+      select relname as "name" from pg_class
+      join pg_namespace on pg_namespace.oid = pg_class.relnamespace
+      where pg_namespace.nspname = 'public'`.pipe(Effect.orDie)
+
+    const syncStorage = Context.get(yield* Layer.build(PgSyncStorage.layer), SyncStorage)
+
+    expect(objectsInPublic).toEqual([])
+    expect(yield* syncStorage.getLatestVersion(notesForOrganizationOne)).toBe(1)
+    expect(yield* syncStorage.listAppliedMutations({ clientId, mutationIds: ["write_1"] })).toEqual([
+      { mutationId: "write_1", changedViewAudiences: [{ viewName: "Notes", audienceKey: "org_1" }] },
+    ])
+
+    yield* syncStorage.insertAppliedMutation({ clientId, mutationId: "write_2" })
+
+    expect(yield* syncStorage.getAppliedMutationSequence(clientId)).toBe(2)
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(PgliteClient.layer(), SyncReactivity.layerMemory))),
 )
 
 const syncStorageInSchema = (schema: string) =>

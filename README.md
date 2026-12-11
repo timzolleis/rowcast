@@ -234,8 +234,10 @@ const SyncStorageLayer = PgSyncStorage.layer.pipe(Layer.provideMerge(SyncReactiv
 
 It uses your `SqlClient`, so it joins your transactions. `SyncReactivity` tells open streams that something changed. It is Effect's `Reactivity` (`effect/reactivity`), a private instance under rowcast's own tag, so your app's `Reactivity` is untouched; the memory layer is for one server process.
 
-- `PgSyncStorage.layer` runs its migrations, then serves. Its tables are `sync_*`, its migration history `sync_migrations`. `layerPrefixed({ prefix: "rowcast" })` names them `rowcast_*` instead.
+- `PgSyncStorage.layer` runs its migrations, then serves. It keeps everything in the schema `rowcast`, its migration history too (`rowcast.migrations`), and creates the schema when it is missing. `drop schema rowcast cascade` removes it.
+- `PgSyncStorage.layerOptions({ schema, prefix })` places the tables elsewhere: `{ schema: "orders", prefix: "sync" }` gives `orders.sync_pending_changes`. A schema and a prefix are lowercase letters, digits and underscores; together at most 41 characters.
 - To migrate in a deploy step with an owner role: `PgSyncStorage.layerMigrations(options)` there, `PgSyncStorage.layerStorage(options)` in the server.
+- Creating the schema needs the `CREATE` right on the database. A role without it can use a schema it owns: `layerOptions({ schema: "orders", prefix: "sync" })`. rowcast only runs `create schema` when the schema is missing, since Postgres checks that right even for `create schema if not exists`.
 - It ignores your `SqlClient`'s name transforms.
 - A database error fails with `SyncStorageError`. In `handleEvent` and `publishViewChanges` it fails your transaction, so you can retry it. Its `cause` holds the database error on the server; it is not sent to clients.
 
@@ -254,6 +256,47 @@ const SyncStorageLayer = PgSyncStorage.layer.pipe(
 - A `NOTIFY` that fails three times is logged and dropped: streams on other servers then show that change with the next change to the same view and audience, or after a reconnect.
 - If that connection drops, it reconnects, then every open stream reads again, since invalidations sent meanwhile are lost.
 - It sends string, number, bigint and boolean keys to the other servers. Other keys are hashed per process, so they only invalidate on this server.
+- Its channel follows the placement: `rowcast_invalidation_rowcast` by default. Give `PgSyncReactivity.layerOptions(options)` the options you gave `PgSyncStorage.layerOptions`.
+
+Two apps in one database each take their own schema, so neither touches the other's rows or wakes the other's streams:
+
+```ts
+const placement = { schema: "rowcast_orders" }
+
+const SyncStorageLayer = PgSyncStorage.layerOptions(placement).pipe(
+  Layer.provideMerge(PgSyncReactivity.layerOptions(placement)),
+  Layer.provide(PgClientLayer),
+)
+```
+
+A database from a version before the schema `rowcast` has its tables as `sync_*` in `public`. The new version does not find them: it creates an empty schema `rowcast`, and clients load from scratch. To keep the rows, stop the old servers and move the tables before you deploy:
+
+```sql
+begin;
+create schema rowcast;
+alter table if exists public.sync_migrations set schema rowcast;
+alter table if exists public.sync_pending_changes set schema rowcast;
+alter table if exists public.sync_version_counters set schema rowcast;
+alter table if exists public.sync_row_versions set schema rowcast;
+alter table if exists public.sync_write_rows set schema rowcast;
+alter table if exists public.sync_finished_writes set schema rowcast;
+alter table if exists public.sync_mutation_rows set schema rowcast;
+alter table if exists public.sync_applied_mutations set schema rowcast;
+do $$
+declare moved record;
+begin
+  for moved in
+    select relname, case relkind when 'i' then 'index' when 'S' then 'sequence' else 'table' end as kind
+    from pg_class join pg_namespace on pg_namespace.oid = pg_class.relnamespace
+    where nspname = 'rowcast' and relname like 'sync\_%'
+  loop
+    execute format('alter %s rowcast.%I rename to %I', moved.kind, moved.relname, substr(moved.relname, 6));
+  end loop;
+end $$;
+commit;
+```
+
+The tables keep their rows, indexes and sequences, and migrations that had not run yet run on them. Or leave them where they are: `layerOptions({ schema: "public", prefix: "sync" })` for both `PgSyncStorage` and `PgSyncReactivity`.
 
 Run its upkeep in one process:
 
@@ -481,10 +524,10 @@ Built and tested (`packages/rowcast/src`):
 - `Rowcast.make(...).add(...)` (step 4).
 - `SyncServer.Service` (step 7), built once: its layer resolves the views and audiences, and handlers take it at build. `handleEvent` records the changes a view routes from an event and nothing for an event no view routes; `publishViewChanges` records changes without an event; a change published during a client's mutation settles it; a change published in a transaction that rolls back is not recorded; a storage error fails both with `SyncStorageError`.
 - `syncServer.getSyncStream(request)`: first load in pages, changes after a cursor, removed rows, settled mutations in the frame, watched audiences, refused and dropped audiences. A client that stops reading stops the reads once the buffer is full; a burst of changes during a read causes one more read and loses none; a storage error ends the stream.
-- `SyncStorage`, the storage port, and `PgSyncStorage`, its Postgres adapter: versions assigned after commit, settled mutations, leftovers, retention, versions and applied mutations from 10 up in number order. Migrations: they create the `sync_*` tables, and a database from before the rename keeps its applied mutations; a prefix and a client with name transforms keep their own tables and columns. A storage error fails publishing and a mutation's middleware with `SyncStorageError`.
+- `SyncStorage`, the storage port, and `PgSyncStorage`, its Postgres adapter: versions assigned after commit, settled mutations, leftovers, retention, versions and applied mutations from 10 up in number order. Migrations: they create the tables in the schema `rowcast` and nothing in `public`, a database from before the rename keeps its applied mutations, and one moved with the README's SQL keeps its rows; a schema, a prefix and a client with name transforms keep their own tables and columns, and two storages in two schemas of one database do not touch each other's rows. Against a real Postgres: a role that owns only its schema migrates into it with a prefix, and with the defaults fails with a message that names the missing `CREATE` right. A storage error fails publishing and a mutation's middleware with `SyncStorageError`.
 - `SyncMaintenance`: numbers leftover changes and deletes old records on a schedule, and keeps running after a failed run. A cursor older than the deleted versions, or newer than the server's newest version, gets a first load.
 - `SyncReactivity`, Effect's `Reactivity` under rowcast's own tag, which tells open streams to read again, with an in-memory layer for one server process. A stream registers one key per view and audience it reads, one for its client and one for every stream; an invalidation runs only the streams that registered its key.
-- `PgSyncReactivity.layer` (`@rowcast/core/sql-pg`): `SyncReactivity` across server processes through Postgres `LISTEN`/`NOTIFY`. Tested against a real Postgres with two `PgClient`s as two servers: an invalidation reaches the other server, through `invalidate`, `invalidateUnsafe` and `mutation`, the invalidating server's own handler runs once, a key list above the 8000-byte payload limit arrives complete over several notifications, and after its `LISTEN` connection is terminated a server reconnects and invalidates every stream. Like the concurrency test, skipped unless `SYNC_TEST_POSTGRES_URL` is set.
+- `PgSyncReactivity.layer` (`@rowcast/core/sql-pg`): `SyncReactivity` across server processes through Postgres `LISTEN`/`NOTIFY`. Tested against a real Postgres with two `PgClient`s as two servers: an invalidation reaches the other server, through `invalidate`, `invalidateUnsafe` and `mutation`, but not a server with another placement, the invalidating server's own handler runs once, a key list above the 8000-byte payload limit arrives complete over several notifications, and after its `LISTEN` connection is terminated a server reconnects and invalidates every stream. Like the concurrency test, skipped unless `SYNC_TEST_POSTGRES_URL` is set.
 - `AppSync.rpc`, and `MutationMiddleware` for RPC on both sides, tested end to end in process: a mutation over RPC settles on the same client's stream, and a mutation that changes nothing is reported as applied.
 - `SyncClient.Service`, with `watch` and `action` (client steps 1 to 3), tested against the server over an in-process RPC client: rows follow writes, an optimistic row shows at once and gives way to the server's row, a failed send removes it, a write that changes nothing removes it, watching an on-demand audience loads it, a refused audience fails the watch, an action's span is the parent of its send and the server handles the write in the same trace, and a client starts and writes without `crypto.randomUUID` (a page served over plain HTTP): its ids come from `getRandomValues`.
 - `SyncRowStore`, the client's row store port, with a memory layer and an IndexedDB layer: a client that starts again shows the stored rows, keeps its client id and asks for changes after its cursor. The IndexedDB layer is tested against `fake-indexeddb`, and in Chromium by the browser examples.
@@ -521,7 +564,7 @@ pnpm check
 pnpm test
 ```
 
-Two test files need a real Postgres: the concurrency test runs transactions at the same time, and `PgSyncReactivity` needs `LISTEN`/`NOTIFY`. They are skipped unless `SYNC_TEST_POSTGRES_URL` points at a server where they may create and drop a database:
+Three test files need a real Postgres: the concurrency test runs transactions at the same time, `PgSyncReactivity` needs `LISTEN`/`NOTIFY`, and the schema rights test creates a role. They are skipped unless `SYNC_TEST_POSTGRES_URL` points at a server where they may create and drop a database and a role:
 
 ```sh
 SYNC_TEST_POSTGRES_URL=postgres://user:password@localhost:5432/postgres pnpm test
