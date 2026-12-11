@@ -1,6 +1,6 @@
 {
   "name": "@rowcast/core",
-  "version": "0.0.1-beta.0",
+  "version": "0.0.1-beta.1",
   "description": "Synced rows for Effect apps: views, audiences, optimistic writes.",
   "license": "MIT",
   "repository": {
