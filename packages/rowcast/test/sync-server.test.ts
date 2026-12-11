@@ -27,8 +27,8 @@ const TestLayer = AppSyncServerLayer.pipe(
 const reset = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
 
-  yield* sql`truncate sync_pending_changes, sync_version_counters, sync_row_versions, sync_mutation_rows,
-    sync_applied_mutations`.pipe(Effect.orDie)
+  yield* sql`truncate rowcast.pending_changes, rowcast.version_counters, rowcast.row_versions, rowcast.mutation_rows,
+    rowcast.applied_mutations`.pipe(Effect.orDie)
 })
 
 const listNoteVersions = Effect.gen(function* () {
@@ -122,7 +122,7 @@ layer(TestLayer)("SyncServer publishing", (it) => {
         .pipe(Effect.flip)
 
       const pendingChanges = yield* sql<{ readonly count: number }>`
-        select count(*)::int as count from sync_pending_changes`.pipe(Effect.orDie)
+        select count(*)::int as count from rowcast.pending_changes`.pipe(Effect.orDie)
 
       expect(pendingChanges).toEqual([{ count: 0 }])
       expect(yield* listNoteVersions).toEqual([])
@@ -146,7 +146,7 @@ it.effect("a storage error fails publish with SyncStorageError, which the caller
   }).pipe(
     Effect.provide(
       AppSyncServerLayer.pipe(
-        Layer.provideMerge(PgSyncStorage.layerStorage({ prefix: "never_migrated" })),
+        Layer.provideMerge(PgSyncStorage.layerStorage({ schema: "never_migrated" })),
         Layer.provideMerge(Layer.mergeAll(PgliteClient.layer(), SyncReactivity.layerMemory, AppStore.layer)),
       ),
     ),

@@ -32,8 +32,8 @@ const reset = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
   const appStore = yield* AppStore
 
-  yield* sql`truncate sync_pending_changes, sync_version_counters, sync_row_versions, sync_mutation_rows,
-    sync_applied_mutations`.pipe(Effect.orDie)
+  yield* sql`truncate rowcast.pending_changes, rowcast.version_counters, rowcast.row_versions, rowcast.mutation_rows,
+    rowcast.applied_mutations`.pipe(Effect.orDie)
 
   yield* Ref.set(appStore.notes, [])
   yield* Ref.set(appStore.documents, [])
