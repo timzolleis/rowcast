@@ -1,6 +1,7 @@
 import { Effect, HashMap, Option, Queue, Ref, Stream } from "effect"
 import type { Cause } from "effect"
 import { RowSelection } from "../row-selection.ts"
+import type { RowcastOptions } from "../rowcast.ts"
 import { AudienceDropped, AudienceRefused, RowsFrame, MutationsApplied } from "../sync-message.ts"
 import type { SyncedRow, SyncMessage, SyncRequest } from "../sync-message.ts"
 import { firstSyncVersion } from "../sync-version.ts"
@@ -35,7 +36,7 @@ const readerSyncKey = (reader: ViewAudienceReader) =>
   viewAudienceSyncKey({ viewName: reader.view.name, audienceKey: reader.audience.key })
 
 export const openSyncStream = (input: {
-  readonly pageSize: number
+  readonly options: RowcastOptions
   readonly viewReaders: ReadonlyArray<ViewReaders>
   readonly request: SyncRequest
   readonly syncStorage: SyncStorage["Service"]
@@ -44,7 +45,8 @@ export const openSyncStream = (input: {
   Stream.callback<SyncMessage>(
     (messages: Queue.Queue<SyncMessage, Cause.Done>) =>
       Effect.gen(function* () {
-        const { pageSize, request, syncStorage, syncReactivity } = input
+        const { request, syncStorage, syncReactivity } = input
+        const { pageSize, minReadInterval } = input.options
 
         const readers = input.viewReaders.flatMap((viewReaders) => viewReaders.readers)
         const refusedKeys = [...new Set(input.viewReaders.flatMap((viewReaders) => viewReaders.refusedKeys))]
@@ -256,7 +258,7 @@ export const openSyncStream = (input: {
 
         yield* Effect.forEach(readers, sendChangesAfterRequestCursor, { discard: true })
 
-        return yield* Effect.forever(sendPendingReads)
+        return yield* Effect.forever(Effect.andThen(sendPendingReads, Effect.sleep(minReadInterval)))
       }).pipe(
         Effect.catchTag("SyncStorageError", (error) =>
           Effect.andThen(

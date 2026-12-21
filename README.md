@@ -80,6 +80,14 @@ export const Documents = SyncedView.make("Documents", {
 export const AppSync = Rowcast.make("AppSync").add(Notes).add(Documents)
 ```
 
+When many writes arrive at once, give the streams a pause between reads:
+
+```ts
+export const AppSync = Rowcast.make("AppSync", { minReadInterval: "200 millis" })
+```
+
+A stream reads the first change at once, then waits this long before it reads again, and sends everything that changed meanwhile in one frame. An applied mutation waits too, so its optimistic row can stay up to that much longer. The default is no pause. `pageSize` (500) is the other option: the most rows in a frame.
+
 Steps 1 to 4 are plain definitions in a shared package. The client imports them.
 
 ### 5. Implement the audiences
@@ -510,7 +518,7 @@ Not built: plain React.
 - The stream reads entries after the client's cursor, then reads the rows as they are now.
 - First load pages through `list`, then follows the entries.
 - A stream holds at most 16 frames its client has not read, each at most `pageSize` rows (500 by default); then it stops reading until the client catches up.
-- Changes that arrive while a stream reads cause one more read, however many there were.
+- Changes that arrive while a stream reads, or within `minReadInterval` after it, cause one more read, however many there were.
 - A database error ends the stream, logged as a warning; the client reconnects.
 - A mutation carries an id from the client; the stream settles it in the same frame as its rows.
 - Watching a new audience restarts the stream: at once for the first, batched for the next ones.
@@ -543,7 +551,7 @@ Built and tested (`packages/rowcast/src`):
 Not built:
 
 - `refreshOn` (an eager audience changing while a stream is open) and `Audience.Public`.
-- A minimum interval between reads, and shared reads between streams.
+- Shared reads between streams.
 - Reads through `Reactivity.query`: it reruns once when invalidated mid-run, but runs each key's reads in their own fiber, so a stream's readers would read concurrently and out of order, its results queue is unbounded, and a failure ends only that query. The stream registers its keys with `SyncReactivity` and coalesces the reads itself instead.
 - Access is checked when a stream opens, not again: a user who loses access keeps getting rows until the stream reconnects.
 - On the client: a tab ignoring audiences only other tabs watch, pending mutations kept across a reload, stored rows surviving a row schema change (change the database name when a row's schema changes), batching of restarts, and an adapter for plain React.

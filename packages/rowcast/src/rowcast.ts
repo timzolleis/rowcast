@@ -1,5 +1,4 @@
-import { Effect, Schema } from "effect"
-import type { Duration } from "effect"
+import { Duration, Effect, Schema } from "effect"
 import { HttpApiEndpoint, HttpApiSchema } from "effect/http-api"
 import { Rpc } from "effect/rpc"
 import type { AudienceClass, AudienceKeyFields, SyncMode } from "./audience.ts"
@@ -26,7 +25,14 @@ const syncEndpoint = <const Name extends string, const Path extends `/${string}`
     success: HttpApiSchema.StreamSse({ data: SyncMessage, keepAlive: options?.keepAlive ?? defaultKeepAlive }),
   })
 
-export type RowcastOptions = { readonly pageSize: number }
+export type RowcastOptions = {
+  /** Rows per frame, and per page of a first load. */
+  readonly pageSize: number
+  /** How long a stream waits after reading changes before it reads again. The first change is read at once. */
+  readonly minReadInterval: Duration.Input
+}
+
+const defaultOptions: RowcastOptions = { pageSize: defaultPageSize, minReadInterval: Duration.zero }
 
 export type ResolvedView<AudienceRequirements> = {
   readonly changeRoutes: ReadonlyArray<ViewChangeRoute>
@@ -123,9 +129,7 @@ const makeWithViews = <Name extends string, ViewServices, AudienceRequirements>(
   endpoint: (path, endpointOptions) => syncEndpoint(name, path, endpointOptions),
 })
 
-const make = <const Name extends string>(
-  name: Name,
-  options: RowcastOptions = { pageSize: defaultPageSize },
-): Rowcast<Name, never, never> => makeWithViews(name, options, [])
+const make = <const Name extends string>(name: Name, options?: Partial<RowcastOptions>): Rowcast<Name, never, never> =>
+  makeWithViews(name, { ...defaultOptions, ...options }, [])
 
 export const Rowcast = { make }
