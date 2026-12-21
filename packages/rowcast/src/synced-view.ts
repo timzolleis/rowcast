@@ -1,7 +1,7 @@
 import { Context, Data, Layer, Schema } from "effect"
 import type { Effect } from "effect"
 import type { AnyAudienceClass, AudienceClassValue, TaggedEvent } from "./audience.ts"
-import type { RowSelection } from "./row-selection.ts"
+import type { RowSelection, ViewPage } from "./row-selection.ts"
 
 export class ViewChange extends Data.TaggedClass("ViewChange")<{
   readonly view: { readonly name: string }
@@ -19,7 +19,7 @@ export type SyncedViewDefinition<Audience, Row> = {
   readonly list: (input: {
     readonly audience: Audience
     readonly selection: RowSelection
-  }) => Effect.Effect<ReadonlyArray<Row>>
+  }) => Effect.Effect<ReadonlyArray<Row> | ViewPage<Row>>
   readonly changes: ReadonlyArray<ViewChangeRoute>
 }
 

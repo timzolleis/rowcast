@@ -1,6 +1,6 @@
 import { expect, layer } from "@effect/vitest"
 import { Effect, Layer, Option, Ref } from "effect"
-import { RowSelection } from "../src/row-selection.ts"
+import { RowSelection, ViewPage } from "../src/row-selection.ts"
 import {
   AppStore,
   BatchAudience,
@@ -32,10 +32,12 @@ layer(NotesLayer.pipe(Layer.provideMerge(AppStore.layer)))("SyncedView", (it) =>
         { organizationId: "org_2", noteId: "note_2", title: "Other organization" },
       ])
 
-      const noteRows = yield* notes.list({
+      const listed = yield* notes.list({
         audience: OrganizationAudience.make({ organizationId: "org_1" }),
         selection: RowSelection.RowsPage({ lastId: Option.none(), limit: 10 }),
       })
+
+      const noteRows = listed instanceof ViewPage ? listed.rows : listed
 
       expect(noteRows).toEqual([{ noteId: "note_1", title: "First" }])
       expect(noteRows.map(Notes.id)).toEqual(["note_1"])

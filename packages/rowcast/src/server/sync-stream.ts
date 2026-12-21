@@ -1,6 +1,7 @@
 import { Effect, HashMap, Option, Queue, Ref, Stream } from "effect"
 import type { Cause } from "effect"
 import { RowSelection } from "../row-selection.ts"
+import type { ViewPage } from "../row-selection.ts"
 import { AudienceDropped, AudienceRefused, RowsFrame, MutationsApplied } from "../sync-message.ts"
 import type { SyncedRow, SyncMessage, SyncRequest } from "../sync-message.ts"
 import { firstSyncVersion } from "../sync-version.ts"
@@ -14,7 +15,7 @@ export const messageBufferSize = 16
 export type ViewAudienceReader = {
   readonly view: { readonly name: string }
   readonly audience: { readonly key: string }
-  readonly listRows: (selection: RowSelection) => Effect.Effect<ReadonlyArray<SyncedRow>>
+  readonly listRows: (selection: RowSelection) => Effect.Effect<ViewPage<SyncedRow>>
 }
 
 export type ViewReaders = {
@@ -119,7 +120,7 @@ export const openSyncStream = (input: {
             if (newestRowVersion === undefined) return
 
             const changedIds = rowVersions.map(({ rowId }) => rowId)
-            const syncedRows = yield* reader.listRows(RowSelection.RowsWithIds({ ids: changedIds }))
+            const { rows: syncedRows } = yield* reader.listRows(RowSelection.RowsWithIds({ ids: changedIds }))
             const listedIds = new Set(syncedRows.map(({ id }) => id))
 
             const settledMutationIds = yield* syncStorage.listSettledMutationIds({
@@ -150,9 +151,8 @@ export const openSyncStream = (input: {
         }): Effect.Effect<void, SyncStorageError> =>
           Effect.gen(function* () {
             const { reader, loadCursor, lastId } = pageInput
-            const syncedRows = yield* reader.listRows(RowSelection.RowsPage({ lastId, limit: pageSize }))
-            const lastRow = syncedRows.at(-1)
-            const isLastPage = lastRow === undefined || syncedRows.length < pageSize
+            const { rows, nextPageAfter } = yield* reader.listRows(RowSelection.RowsPage({ lastId, limit: pageSize }))
+            const isLastPage = Option.isNone(nextPageAfter)
 
             const settledMutationIds = isLastPage
               ? yield* syncStorage.listSettledMutationIds({
@@ -167,14 +167,14 @@ export const openSyncStream = (input: {
               reader,
               cursor: isLastPage ? loadCursor : firstSyncVersion,
               resets: Option.isNone(lastId),
-              changed: syncedRows,
+              changed: rows,
               removedIds: [],
               settledMutationIds,
             })
 
             if (isLastPage) return
 
-            yield* sendFirstLoadPage({ reader, loadCursor, lastId: Option.some(lastRow.id) })
+            yield* sendFirstLoadPage({ reader, loadCursor, lastId: nextPageAfter })
           })
 
         const sendFirstLoad = (reader: ViewAudienceReader) =>
