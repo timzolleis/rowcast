@@ -2,6 +2,7 @@ import { Effect, Schema } from "effect"
 import type { Duration } from "effect"
 import { HttpApiEndpoint, HttpApiSchema } from "effect/http-api"
 import { Rpc } from "effect/rpc"
+import { ViewPage, viewPageFromRows } from "./row-selection.ts"
 import type { AudienceClass, AudienceKeyFields, SyncMode } from "./audience.ts"
 import type { ViewReaders } from "./server/sync-stream.ts"
 import { SyncMessage, SyncRequest } from "./sync-message.ts"
@@ -102,11 +103,20 @@ const makeWithViews = <Name extends string, ViewServices, AudienceRequirements>(
                 view: { name: syncedView.name },
                 audience,
                 listRows: (selection) =>
-                  Effect.flatMap(viewDefinition.list({ audience, selection }), (viewRows) =>
-                    Effect.forEach(viewRows, (viewRow) =>
+                  Effect.gen(function* () {
+                    const listed = yield* viewDefinition.list({ audience, selection })
+
+                    const { rows, nextPageAfter } =
+                      listed instanceof ViewPage
+                        ? listed
+                        : viewPageFromRows({ rows: listed, selection, id: syncedView.id })
+
+                    const syncedRows = yield* Effect.forEach(rows, (viewRow) =>
                       Effect.map(encodeRow(viewRow), (encodedRow) => ({ id: syncedView.id(viewRow), row: encodedRow })),
-                    ),
-                  ).pipe(Effect.orDie),
+                    )
+
+                    return new ViewPage({ rows: syncedRows, nextPageAfter })
+                  }).pipe(Effect.orDie),
               })),
             })),
         }

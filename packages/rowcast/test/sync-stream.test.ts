@@ -4,7 +4,7 @@ import { Array, Deferred, Duration, Effect, Exit, Layer, Option, Queue, Ref, Str
 import { TestClock } from "effect/testing"
 import { SqlClient } from "effect/sql"
 import { CurrentMutation } from "../src/current-mutation.ts"
-import { RowSelection } from "../src/row-selection.ts"
+import { RowSelection, ViewPage, viewPageFromRows } from "../src/row-selection.ts"
 import { PgSyncStorage } from "../src/server/pg-sync-storage.ts"
 import { SyncStorage, SyncStorageError } from "../src/server/sync-storage.ts"
 import { messageBufferSize, openSyncStream } from "../src/server/sync-stream.ts"
@@ -12,7 +12,17 @@ import type { ViewAudienceReader } from "../src/server/sync-stream.ts"
 import { SyncReactivity } from "../src/server/sync-reactivity.ts"
 import type { SyncedRow, SyncMessage, SyncRequest } from "../src/sync-message.ts"
 import { SyncVersion } from "../src/sync-version.ts"
-import { AppStore, AppSyncServer, AppSyncServerLayer, CurrentUser, NoteWrittenEvent } from "./fixtures/notes-app.ts"
+import {
+  AppStore,
+  AppSyncServer,
+  AppSyncServerLayer,
+  BatchAudienceLayer,
+  CurrentUser,
+  DocumentsLayer,
+  Notes,
+  NoteWrittenEvent,
+  OrganizationAudienceLayer,
+} from "./fixtures/notes-app.ts"
 
 const TestLayer = AppSyncServerLayer.pipe(
   Layer.provideMerge(PgSyncStorage.layer),
@@ -182,6 +192,57 @@ layer(TestLayer)("SyncServer.getSyncStream", (it) => {
           removedIds: [],
           settledMutationIds: [],
         },
+      ])
+    }),
+  )
+
+  it.effect("a view that states its pages can leave rows out of one without ending the first load", () =>
+    Effect.gen(function* () {
+      yield* reset
+
+      const storedNoteIds = ["note_1", "note_2", "note_3", "note_4", "note_5"]
+      const unreadableNoteIds = ["note_1", "note_2", "note_4"]
+
+      const PartlyReadableNotesLayer = Notes.toLayer(
+        Effect.succeed({
+          list: ({ selection }) =>
+            Effect.succeed(
+              RowSelection.$match(selection, {
+                RowsWithIds: () => new ViewPage({ rows: [], nextPageAfter: Option.none() }),
+                RowsPage: ({ lastId, limit }) => {
+                  const pageNoteIds = storedNoteIds
+                    .filter((noteId) => Option.match(lastId, { onNone: () => true, onSome: (id) => noteId > id }))
+                    .slice(0, limit)
+
+                  return new ViewPage({
+                    rows: pageNoteIds.flatMap((noteId) =>
+                      unreadableNoteIds.includes(noteId) ? [] : [{ noteId, title: noteId }],
+                    ),
+                    nextPageAfter: pageNoteIds.length < limit ? Option.none() : Array.last(pageNoteIds),
+                  })
+                },
+              }),
+            ),
+          changes: [],
+        }),
+      )
+
+      const messages = yield* syncStream(emptyRequest).pipe(
+        Stream.take(3),
+        Stream.runCollect,
+        Effect.provideService(CurrentUser, currentUser),
+        Effect.provide(
+          AppSyncServer.layer.pipe(
+            Layer.provide([PartlyReadableNotesLayer, DocumentsLayer, OrganizationAudienceLayer, BatchAudienceLayer]),
+          ),
+          { local: true },
+        ),
+      )
+
+      expect(messages).toMatchObject([
+        { resets: true, changed: [] },
+        { resets: false, changed: [{ id: "note_3" }] },
+        { resets: false, changed: [{ id: "note_5" }] },
       ])
     }),
   )
@@ -390,14 +451,18 @@ layer(TestLayer)("SyncServer.getSyncStream", (it) => {
         listRows: (selection) =>
           Effect.as(
             Ref.update(pageReads, (readCount) => readCount + 1),
-            RowSelection.$match(selection, {
-              RowsWithIds: () => [],
-              RowsPage: ({ lastId }) =>
-                noteRows
-                  .filter(({ id }) =>
-                    Option.match(lastId, { onNone: () => true, onSome: (pageLastId) => id > pageLastId }),
-                  )
-                  .slice(0, 1),
+            viewPageFromRows({
+              selection,
+              id: (noteRow) => noteRow.id,
+              rows: RowSelection.$match(selection, {
+                RowsWithIds: () => [],
+                RowsPage: ({ lastId }) =>
+                  noteRows
+                    .filter(({ id }) =>
+                      Option.match(lastId, { onNone: () => true, onSome: (pageLastId) => id > pageLastId }),
+                    )
+                    .slice(0, 1),
+              }),
             }),
           ),
       }
@@ -443,7 +508,7 @@ layer(TestLayer)("SyncServer.getSyncStream", (it) => {
         audience: { key: "Organization:org_1" },
         listRows: (selection) =>
           RowSelection.$match(selection, {
-            RowsPage: () => Effect.succeed([]),
+            RowsPage: () => Effect.succeed(new ViewPage({ rows: [], nextPageAfter: Option.none() })),
             RowsWithIds: ({ ids }) =>
               Effect.gen(function* () {
                 if (ids.includes("note_1")) {
@@ -451,7 +516,7 @@ layer(TestLayer)("SyncServer.getSyncStream", (it) => {
                   yield* Deferred.await(changeReadReleased)
                 }
 
-                return ids.map((id) => ({ id, row: {} }))
+                return new ViewPage({ rows: ids.map((id) => ({ id, row: {} })), nextPageAfter: Option.none() })
               }),
           }),
       }

@@ -148,6 +148,7 @@ export const NotesLayer = Notes.toLayer(
 ```
 
 - `selection` is "these ids" or "the next page". Pass it to your query.
+- A page shorter than `limit` ends the first load. If `list` can leave rows out of a page, such as rows it cannot read, say where the next page starts instead: `new ViewPage({ rows, nextPageAfter })`, with the last id the query returned, or none on the last page.
 - `Notes.changedOn` only accepts the view's own audience.
 - A row that moves returns both audiences.
 - A deleted row is one that `list` no longer returns.

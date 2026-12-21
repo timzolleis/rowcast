@@ -19,7 +19,7 @@ export { SyncRowStore } from "./client/sync-row-store.ts"
 
 export { CurrentMutation } from "./current-mutation.ts"
 
-export { RowSelection } from "./row-selection.ts"
+export { RowSelection, ViewPage } from "./row-selection.ts"
 
 export { Rowcast } from "./rowcast.ts"
 
