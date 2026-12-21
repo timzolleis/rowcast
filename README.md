@@ -511,6 +511,7 @@ Not built: plain React.
 - First load pages through `list`, then follows the entries.
 - A stream holds at most 16 frames its client has not read, each at most `pageSize` rows (500 by default); then it stops reading until the client catches up.
 - Changes that arrive while a stream reads cause one more read, however many there were.
+- Streams that watch the same audience share the reads of changed rows: with 50 open tabs, a changed row is read once per server process, not 50 times. First load pages are read per stream.
 - A database error ends the stream, logged as a warning; the client reconnects.
 - A mutation carries an id from the client; the stream settles it in the same frame as its rows.
 - Watching a new audience restarts the stream: at once for the first, batched for the next ones.
@@ -543,7 +544,7 @@ Built and tested (`packages/rowcast/src`):
 Not built:
 
 - `refreshOn` (an eager audience changing while a stream is open) and `Audience.Public`.
-- A minimum interval between reads, and shared reads between streams.
+- A minimum interval between reads.
 - Reads through `Reactivity.query`: it reruns once when invalidated mid-run, but runs each key's reads in their own fiber, so a stream's readers would read concurrently and out of order, its results queue is unbounded, and a failure ends only that query. The stream registers its keys with `SyncReactivity` and coalesces the reads itself instead.
 - Access is checked when a stream opens, not again: a user who loses access keeps getting rows until the stream reconnects.
 - On the client: a tab ignoring audiences only other tabs watch, pending mutations kept across a reload, stored rows surviving a row schema change (change the database name when a row's schema changes), batching of restarts, and an adapter for plain React.
