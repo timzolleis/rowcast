@@ -22,7 +22,7 @@ import type { HttpApi, HttpApiEndpoint, HttpApiGroup } from "effect/http-api"
 import { RpcClient } from "effect/rpc"
 import type { Rpc, RpcClientError, RpcGroup } from "effect/rpc"
 import type { AnyAudienceClass, AudienceClassValue } from "../audience.ts"
-import { CurrentMutation } from "../current-mutation.ts"
+import { CurrentMutation, OnMutationSent } from "../current-mutation.ts"
 import { RowsFrame, SyncMessage } from "../sync-message.ts"
 import type { SyncRequest } from "../sync-message.ts"
 import type { SyncedView } from "../synced-view.ts"
@@ -41,7 +41,6 @@ import { SyncLeader } from "./sync-leader.ts"
 import { SyncRowStore } from "./sync-row-store.ts"
 import { FrameStored, LeaderStarted, MessageRelayed, TabMessage, TabStateChanged } from "./tab-message.ts"
 import { layerHttpApiClient, layerRpcClient } from "../mutation-middleware.ts"
-import type { MutationHttpApi, MutationRpc } from "../mutation-middleware.ts"
 
 export class SyncRpcMissing extends Data.TaggedError("SyncRpcMissing")<{ readonly syncName: string }> {}
 
@@ -126,9 +125,10 @@ class SyncStreamEndedEarly extends Data.TaggedError("SyncStreamEndedEarly")<{}> 
 const openSyncClient = (input: {
   readonly views: ReadonlyArray<ClientView>
   readonly openStream: (request: SyncRequest) => Stream.Stream<SyncMessage>
+  readonly sendsThroughMiddleware: boolean
 }) =>
   Effect.gen(function* () {
-    const { views, openStream } = input
+    const { views, openStream, sendsThroughMiddleware } = input
     const syncRowStore = yield* SyncRowStore
 
     const syncLeader = yield* SyncLeader
@@ -526,14 +526,28 @@ const openSyncClient = (input: {
             pendingMutations: [...state.pendingMutations, pendingMutation],
           }))
 
+          const dropPendingMutation = SubscriptionRef.update(stateRef, (state) => ({
+            ...state,
+            pendingMutations: state.pendingMutations.filter((current) => current.mutationId !== mutationId),
+          }))
+
+          const isSentRef = yield* Ref.make(!sendsThroughMiddleware)
+
+          const dropWhenNeverSent = Effect.gen(function* () {
+            if (yield* Ref.get(isSentRef)) return
+
+            yield* Effect.logError(
+              `rowcast: an action on "${syncedView.name}" sent no request through MutationMiddleware, so the server cannot settle it and its optimistic row was dropped. Add MutationMiddleware to the RPC or endpoint it sends.`,
+            )
+
+            yield* dropPendingMutation
+          })
+
           return yield* definition.send(actionInput).pipe(
             Effect.provideService(CurrentMutation, Option.some({ clientId, mutationId })),
-            Effect.onError(() =>
-              SubscriptionRef.update(stateRef, (state) => ({
-                ...state,
-                pendingMutations: state.pendingMutations.filter((current) => current.mutationId !== mutationId),
-              })),
-            ),
+            Effect.provideService(OnMutationSent, Ref.set(isSentRef, true)),
+            Effect.onError(() => dropPendingMutation),
+            Effect.tap(() => dropWhenNeverSent),
           )
         }),
     }
@@ -541,39 +555,15 @@ const openSyncClient = (input: {
     return service
   })
 
-type RpcTagsWithoutMutationMiddleware<Rpcs> = Rpcs extends Rpc.Any
-  ? [MutationRpc] extends [Rpc.Middleware<Rpcs>]
-    ? never
-    : Rpc.Tag<Rpcs>
-  : never
+export type SyncRpcGroupCheck<Rpcs extends Rpc.Any, SyncName extends string> = [SyncName] extends [Rpc.Tag<Rpcs>]
+  ? unknown
+  : { readonly "This group has no sync RPC. Add it with": `RpcGroup.make(..., ${SyncName}.rpc)` }
 
-export type SyncRpcGroupCheck<Rpcs extends Rpc.Any, SyncName extends string> = [
-  RpcTagsWithoutMutationMiddleware<Rpcs>,
-] extends [never]
-  ? [SyncName] extends [Rpc.Tag<Rpcs>]
-    ? unknown
-    : { readonly "This group has no sync RPC. Add it with": `RpcGroup.make(..., ${SyncName}.rpc)` }
-  : {
-      readonly "Add .middleware(MutationMiddleware.Rpc) to this group. These RPCs lack it": RpcTagsWithoutMutationMiddleware<Rpcs>
-    }
-
-type EndpointNamesWithoutMutationMiddleware<Endpoints> = Endpoints extends HttpApiEndpoint.Constraint
-  ? [MutationHttpApi] extends [HttpApiEndpoint.Middleware<Endpoints>]
-    ? never
-    : HttpApiEndpoint.Identifier<Endpoints>
-  : never
-
-export type SyncHttpApiCheck<Groups extends HttpApiGroup.Constraint, SyncName extends string> = [
-  EndpointNamesWithoutMutationMiddleware<HttpApiGroup.Endpoints<Groups>>,
-] extends [never]
-  ? [SyncName] extends [HttpApiEndpoint.Identifier<HttpApiGroup.Endpoints<Groups>>]
-    ? unknown
-    : { readonly "This API has no sync endpoint. Add it to a group with": `.add(${SyncName}.endpoint(path))` }
-  : {
-      readonly "Add .middleware(MutationMiddleware.HttpApi) after the last .add of each group. These endpoints lack it": EndpointNamesWithoutMutationMiddleware<
-        HttpApiGroup.Endpoints<Groups>
-      >
-    }
+export type SyncHttpApiCheck<Groups extends HttpApiGroup.Constraint, SyncName extends string> = [SyncName] extends [
+  HttpApiEndpoint.Identifier<HttpApiGroup.Endpoints<Groups>>,
+]
+  ? unknown
+  : { readonly "This API has no sync endpoint. Add it to a group with": `.add(${SyncName}.endpoint(path))` }
 
 const methodsPerGroup = <ApiClient>(apiClient: ApiClient): ReadonlyArray<unknown> =>
   Predicate.isObjectKeyword(apiClient) ? Object.values(apiClient) : []
@@ -600,8 +590,9 @@ const Service =
         (request: { readonly payload: SyncRequest }) => Effect.Effect<Stream.Stream<SyncMessage, unknown>, unknown>
       > => Predicate.hasProperty(methods, definition.sync.name)
 
-    const layer = <StreamError, StreamRequires>(
+    const clientLayer = <StreamError, StreamRequires>(
       openStream: (request: SyncRequest) => Stream.Stream<SyncMessage, StreamError, StreamRequires>,
+      options: { readonly sendsThroughMiddleware: boolean },
     ): Layer.Layer<Self, never, StreamRequires | SyncRowStore> =>
       Layer.effect(
         clientService,
@@ -609,6 +600,7 @@ const Service =
           const context = yield* Effect.context<StreamRequires>()
 
           return yield* openSyncClient({
+            ...options,
             views: definition.sync.views,
             openStream: (request) =>
               openStream(request).pipe(
@@ -622,7 +614,9 @@ const Service =
       )
 
     return Object.assign(clientService, {
-      layer,
+      layer: <StreamError, StreamRequires>(
+        openStream: (request: SyncRequest) => Stream.Stream<SyncMessage, StreamError, StreamRequires>,
+      ) => clientLayer(openStream, { sendsThroughMiddleware: false }),
       layerRpc: <Rpcs extends Rpc.Any>(group: RpcGroup.RpcGroup<Rpcs> & SyncRpcGroupCheck<Rpcs, SyncName>) =>
         Layer.unwrap(
           Effect.gen(function* () {
@@ -630,7 +624,7 @@ const Service =
 
             if (!hasSyncRpc(rpcClient)) return yield* Effect.die(new SyncRpcMissing({ syncName: definition.sync.name }))
 
-            return layer((request) => rpcClient[definition.sync.name](request))
+            return clientLayer((request) => rpcClient[definition.sync.name](request), { sendsThroughMiddleware: true })
           }),
         ).pipe(Layer.provide(layerRpcClient)),
       layerHttpApi: <ApiId extends string, Groups extends HttpApiGroup.Constraint>(
@@ -646,7 +640,9 @@ const Service =
               return yield* Effect.die(new SyncEndpointMissing({ syncName: definition.sync.name }))
             }
 
-            return layer((request) => Stream.unwrap(syncMethods[definition.sync.name]({ payload: request })))
+            return clientLayer((request) => Stream.unwrap(syncMethods[definition.sync.name]({ payload: request })), {
+              sendsThroughMiddleware: true,
+            })
           }),
         ).pipe(Layer.provide(layerHttpApiClient)),
     })

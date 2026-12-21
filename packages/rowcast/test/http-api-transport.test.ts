@@ -50,11 +50,14 @@ const RenameNote = HttpApiEndpoint.post("RenameNote", "/notes/rename", {
   payload: Schema.Struct({ noteId: Schema.String, title: Schema.String }),
 })
 
+const RenameUntied = HttpApiEndpoint.post("RenameUntied", "/notes/rename-untied")
+
 const NotesGroup = HttpApiGroup.make("notes")
   .add(RenameNote)
+  .middleware(MutationMiddleware.HttpApi)
+  .add(RenameUntied)
   .add(AppSync.endpoint("/sync"))
   .middleware(SessionHttpApi)
-  .middleware(MutationMiddleware.HttpApi)
 
 const AppApi = HttpApi.make("app").add(NotesGroup)
 
@@ -74,6 +77,7 @@ const NotesGroupLayer = HttpApiBuilder.group(AppApi, "notes", (handlers) =>
           yield* syncServer.handleEvent(NoteWrittenEvent.make({ organizationId: "org_1", noteId: payload.noteId }))
         }),
       )
+      .handle("RenameUntied", () => Effect.void)
       .handle("AppSync", ({ payload }) => syncServer.getSyncStream(payload))
   }),
 )
@@ -136,20 +140,33 @@ it.live(
   20_000,
 )
 
+it.live(
+  "an action whose endpoint lacks the mutation middleware keeps no optimistic row once it is sent",
+  () =>
+    Effect.gen(function* () {
+      const syncClient = yield* AppSyncClient
+      const apiClient = yield* AppApiClient
+      const noteStates = syncClient.watch(Notes, OrganizationAudience.make({ organizationId: "org_1" }))
+
+      const renameUntied = syncClient.action(Notes, {
+        optimistic: (noteId: string, notes) => notes.update(noteId, (note) => ({ ...note, title: "Untied" })),
+        send: () => apiClient.notes.RenameUntied(),
+      })
+
+      yield* apiClient.notes.RenameNote({ payload: { noteId: "note_1", title: "One" } })
+      yield* Stream.runHead(Stream.filter(noteStates, (noteRows) => titles(noteRows).join() === "One"))
+      yield* renameUntied("note_1")
+
+      expect(Option.map(yield* Stream.runHead(noteStates), titles)).toEqual(Option.some(["One"]))
+    }).pipe(Effect.provide(TestLayer), Effect.scoped),
+  20_000,
+)
+
 it("the sync endpoint is named after the Rowcast and sits at the given path", () => {
   const syncEndpoint = AppApi.groups.notes.endpoints.AppSync
 
   expect(syncEndpoint.path).toBe("/sync")
   expect(syncEndpoint.method).toBe("POST")
-})
-
-it("an API whose endpoints lack the write confirmation middleware is refused by the compiler", () => {
-  const UnconfirmedApi = HttpApi.make("app").add(
-    HttpApiGroup.make("notes").add(RenameNote).add(AppSync.endpoint("/sync")).middleware(SessionHttpApi),
-  )
-
-  // @ts-expect-error the group lacks .middleware(MutationMiddleware.HttpApi)
-  expect(AppSyncClient.layerHttpApi(UnconfirmedApi)).toBeDefined()
 })
 
 it("an API without the sync endpoint is refused by the compiler", () => {
@@ -191,10 +208,7 @@ const MeetingsLayer = Meetings.toLayer(
 )
 
 const MeetingApi = HttpApi.make("meetings").add(
-  HttpApiGroup.make("meetings")
-    .add(MeetingSync.endpoint("/meeting-sync"))
-    .middleware(SessionHttpApi)
-    .middleware(MutationMiddleware.HttpApi),
+  HttpApiGroup.make("meetings").add(MeetingSync.endpoint("/meeting-sync")).middleware(SessionHttpApi),
 )
 
 class MeetingSyncServer extends SyncServer.Service<MeetingSyncServer>()("test/MeetingSyncServer", {
@@ -219,7 +233,6 @@ const MeetingServerLayer = HttpRouter.serve(
   Layer.provide(
     Layer.mergeAll(
       SessionHttpApiLayer,
-      MutationMiddleware.layerHttpApi,
       MeetingSyncServer.layer.pipe(Layer.provide(Layer.mergeAll(MeetingsLayer, OrganizationAudienceLayer))),
     ),
   ),
@@ -229,7 +242,7 @@ const MeetingServerLayer = HttpRouter.serve(
 )
 
 it.live(
-  "over HTTP with SSE, a row with a DateTimeUtc field arrives as a DateTime",
+  "over HTTP with SSE, an API without the mutation middleware syncs, and a DateTimeUtc field arrives as a DateTime",
   () =>
     Effect.gen(function* () {
       const syncClient = yield* MeetingSyncClient

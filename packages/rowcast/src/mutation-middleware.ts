@@ -2,7 +2,7 @@ import { Effect, Layer, Option } from "effect"
 import { Headers, HttpClientRequest, HttpServerRequest } from "effect/http"
 import { HttpApiMiddleware } from "effect/http-api"
 import { RpcMiddleware } from "effect/rpc"
-import { CurrentMutation } from "./current-mutation.ts"
+import { CurrentMutation, OnMutationSent } from "./current-mutation.ts"
 import { SyncStorage, SyncStorageError } from "./server/sync-storage.ts"
 import type { ClientMutation } from "./server/sync-storage.ts"
 
@@ -45,10 +45,13 @@ export const layerRpcClient = RpcMiddleware.layerClient(MutationRpc, ({ request,
     Option.match(currentMutation, {
       onNone: () => next(request),
       onSome: ({ clientId, mutationId }) =>
-        next({
-          ...request,
-          headers: Headers.setAll(request.headers, { [clientIdHeader]: clientId, [mutationIdHeader]: mutationId }),
-        }),
+        Effect.andThen(
+          Effect.flatten(Effect.service(OnMutationSent)),
+          next({
+            ...request,
+            headers: Headers.setAll(request.headers, { [clientIdHeader]: clientId, [mutationIdHeader]: mutationId }),
+          }),
+        ),
     }),
   ),
 )
@@ -78,7 +81,10 @@ export const layerHttpApiClient = HttpApiMiddleware.layerClient(MutationHttpApi,
     Option.match(currentMutation, {
       onNone: () => next(request),
       onSome: ({ clientId, mutationId }) =>
-        next(HttpClientRequest.setHeaders(request, { [clientIdHeader]: clientId, [mutationIdHeader]: mutationId })),
+        Effect.andThen(
+          Effect.flatten(Effect.service(OnMutationSent)),
+          next(HttpClientRequest.setHeaders(request, { [clientIdHeader]: clientId, [mutationIdHeader]: mutationId })),
+        ),
     }),
   ),
 )

@@ -591,11 +591,10 @@ clientTest(
   }),
 )
 
-it("a group without the write confirmation middleware is refused by the compiler", () => {
-  const UnconfirmedRpcs = RpcGroup.make(RenameNote, AppSync.rpc).middleware(SessionRpc)
+it("a group whose RPCs lack the mutation middleware is accepted", () => {
+  const ReadOnlyRpcs = RpcGroup.make(ReadTraceId, AppSync.rpc).middleware(SessionRpc)
 
-  // @ts-expect-error the group lacks .middleware(MutationMiddleware.Rpc)
-  expect(AppSyncClient.layerRpc(UnconfirmedRpcs)).toBeDefined()
+  expect(AppSyncClient.layerRpc(ReadOnlyRpcs)).toBeDefined()
 })
 
 it("a group without the sync RPC is refused by the compiler", () => {
