@@ -365,10 +365,14 @@ It needs your `HttpClient`, and does not compile unless a group contains `AppSyn
 Give it a place to keep rows, so a reload shows them at once and only asks for what changed since:
 
 ```ts
-import { layerIndexedDbSyncRowStore } from "@rowcast/core/indexed-db"
+import { layerIndexedDbSyncRowStore, syncStoreName } from "@rowcast/core/indexed-db"
 
-const SyncRowStoreLayer = layerIndexedDbSyncRowStore("app-sync")
+const storeName = syncStoreName(AppSync, "app-sync")
+
+const SyncRowStoreLayer = layerIndexedDbSyncRowStore(storeName)
 ```
+
+`syncStoreName` adds a hash of every view's row schema, as it is stored. After a deploy that changes one, the client opens a new database and loads its rows from the server, instead of reading rows stored in the old form. Use the same name for `SyncLeader.layerBrowser` below, so a tab on the new version does not wait for rows from a tab still on the old one. The old database stays in the browser; delete it with `indexedDB.deleteDatabase` if its size matters. A fixed name works too, as long as you change it when a row schema changes.
 
 The IndexedDB store has its own entry, `@rowcast/core/indexed-db`, and is built on the IndexedDB modules of `@effect/platform-browser`: install that package in the browser app. A server needs neither. A database written by an earlier version of the store is upgraded when it opens: its rows, cursors and client id stay.
 
@@ -377,7 +381,7 @@ The IndexedDB store has its own entry, `@rowcast/core/indexed-db`, and is built 
 Share one stream between tabs:
 
 ```ts
-const SyncLeaderLayer = SyncLeader.layerBrowser("app-sync")
+const SyncLeaderLayer = SyncLeader.layerBrowser(storeName)
 ```
 
 - One tab holds the stream and writes the store. The other tabs read the changed rows from the store when it tells them.
@@ -546,7 +550,7 @@ Not built:
 - A minimum interval between reads, and shared reads between streams.
 - Reads through `Reactivity.query`: it reruns once when invalidated mid-run, but runs each key's reads in their own fiber, so a stream's readers would read concurrently and out of order, its results queue is unbounded, and a failure ends only that query. The stream registers its keys with `SyncReactivity` and coalesces the reads itself instead.
 - Access is checked when a stream opens, not again: a user who loses access keeps getting rows until the stream reconnects.
-- On the client: a tab ignoring audiences only other tabs watch, pending mutations kept across a reload, stored rows surviving a row schema change (change the database name when a row's schema changes), batching of restarts, and an adapter for plain React.
+- On the client: a tab ignoring audiences only other tabs watch, pending mutations kept across a reload, stored rows surviving a row schema change (`syncStoreName` starts a new database, and the old one is not deleted), batching of restarts, and an adapter for plain React.
 - A hidden tab skipping store reads until it is shown, decided against: it saves one IndexedDB read per frame, and to stay correct the skipped frames must be merged per view and audience, dropped on `AudienceDropped`, and applied before the tab takes the stream (its cursor goes into the request).
 - A server reset that the cursor does not show: a cursor above the server's newest version gets a first load, but after a reset the server can pass that cursor again, and then the client keeps old rows. That needs an id of the server's data in the request.
 - A row's "saving" state in a TanStack DB collection, and a helper for write errors in Effect UI commands.
