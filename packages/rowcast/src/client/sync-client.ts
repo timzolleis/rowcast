@@ -113,6 +113,11 @@ export interface SyncClientService {
   ) => (input: Input) => Effect.Effect<Success, SendError, SendRequires>
 }
 
+const { compare: compareIds } = new Intl.Collator()
+
+const sortedById = <Row>(rowPerId: ReadonlyMap<string, Row>): ReadonlyMap<string, Row> =>
+  new Map([...rowPerId].toSorted(([firstId], [secondId]) => compareIds(firstId, secondId)))
+
 const reconnectDelay = "1 second"
 
 const reconnectSchedule = Schedule.jittered(
@@ -383,6 +388,18 @@ const openSyncClient = (input: {
       const isViewRow = Schema.is(syncedView.row)
       const decodedRowPerEncodedRow = new WeakMap<object, Row>()
 
+      const rowsWithEdits = (
+        confirmedRowPerId: ReadonlyMap<string, Row>,
+        viewMutations: ReadonlyArray<PendingMutation>,
+      ): ReadonlyMap<string, Row> => {
+        const editedRowPerId = viewMutations.reduce<ReadonlyMap<string, unknown>>(
+          (currentRowPerId, pendingMutation) => pendingMutation.editRows(audience.key, currentRowPerId),
+          confirmedRowPerId,
+        )
+
+        return new Map([...editedRowPerId].flatMap(([id, viewRow]) => (isViewRow(viewRow) ? [[id, viewRow]] : [])))
+      }
+
       const rowsInState = (state: ClientState) =>
         Effect.gen(function* () {
           if (state.refusedAudienceKeys.includes(audience.key)) {
@@ -394,33 +411,24 @@ const openSyncClient = (input: {
             () => emptyConfirmedRows,
           )
 
-          const confirmedRowPerId = new Map(
-            yield* Effect.forEach([...confirmedRows.encodedRowPerId.entries()], ([id, encodedRow]) => {
-              const decodedRow = Predicate.isObjectKeyword(encodedRow)
-                ? decodedRowPerEncodedRow.get(encodedRow)
-                : undefined
+          const confirmedRowPerId = new Map<string, Row>()
 
-              if (decodedRow !== undefined) return Effect.succeed([id, decodedRow] as const)
+          for (const [id, encodedRow] of confirmedRows.encodedRowPerId) {
+            const decodedRow = Predicate.isObjectKeyword(encodedRow)
+              ? decodedRowPerEncodedRow.get(encodedRow)
+              : undefined
 
-              return Effect.map(Effect.orDie(decodeRow(encodedRow)), (viewRow) => {
-                if (Predicate.isObjectKeyword(encodedRow)) decodedRowPerEncodedRow.set(encodedRow, viewRow)
+            const viewRow = decodedRow ?? (yield* Effect.orDie(decodeRow(encodedRow)))
 
-                return [id, viewRow] as const
-              })
-            }),
-          )
+            if (Predicate.isObjectKeyword(encodedRow)) decodedRowPerEncodedRow.set(encodedRow, viewRow)
 
-          const editedRowPerId = state.pendingMutations
-            .filter((pendingMutation) => pendingMutation.viewName === syncedView.name)
-            .reduce<ReadonlyMap<string, unknown>>(
-              (currentRowPerId, pendingMutation) => pendingMutation.editRows(audience.key, currentRowPerId),
-              confirmedRowPerId,
-            )
+            confirmedRowPerId.set(id, viewRow)
+          }
 
-          return new Map(
-            [...editedRowPerId.entries()]
-              .flatMap(([id, viewRow]) => (isViewRow(viewRow) ? [[id, viewRow] as const] : []))
-              .toSorted(([firstId], [secondId]) => firstId.localeCompare(secondId)),
+          const viewMutations = state.pendingMutations.filter(({ viewName }) => viewName === syncedView.name)
+
+          return sortedById(
+            viewMutations.length === 0 ? confirmedRowPerId : rowsWithEdits(confirmedRowPerId, viewMutations),
           )
         })
 
