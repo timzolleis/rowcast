@@ -39,6 +39,7 @@ export type RegisteredView<ViewServices, AudienceRequirements> = {
   readonly name: string
   readonly audienceName: string
   readonly syncMode: SyncMode
+  readonly row: Schema.Constraint
   readonly resolve: Effect.Effect<ResolvedView<AudienceRequirements>, never, ViewServices>
 }
 
@@ -89,6 +90,7 @@ const makeWithViews = <Name extends string, ViewServices, AudienceRequirements>(
       name: syncedView.name,
       audienceName: syncedView.audience.audienceName,
       syncMode: syncedView.audience.syncMode,
+      row: syncedView.row,
       resolve: Effect.gen(function* () {
         const audienceImplementation = yield* Effect.service(syncedView.audience)
         const viewDefinition = yield* Effect.service(syncedView.service)
