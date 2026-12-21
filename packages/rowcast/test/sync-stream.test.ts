@@ -131,7 +131,7 @@ layer(TestLayer)("SyncServer.getSyncStream", (it) => {
       yield* reset
 
       const streamExit = yield* openSyncStream({
-        pageSize: 2,
+        options: { pageSize: 2, minReadInterval: 0 },
         request: emptyRequest,
         viewReaders: [
           {
@@ -404,7 +404,7 @@ layer(TestLayer)("SyncServer.getSyncStream", (it) => {
 
       const pullMessages = yield* Stream.toPull(
         openSyncStream({
-          pageSize: 1,
+          options: { pageSize: 1, minReadInterval: 0 },
           request: emptyRequest,
           viewReaders: [{ readers: [pagingReader], refusedKeys: [] }],
           syncStorage: yield* SyncStorage,
@@ -477,7 +477,7 @@ layer(TestLayer)("SyncServer.getSyncStream", (it) => {
       yield* Effect.forkScoped(
         Stream.runForEach(
           openSyncStream({
-            pageSize: 100,
+            options: { pageSize: 100, minReadInterval: 0 },
             request: emptyRequest,
             viewReaders: [{ readers: [gatedReader], refusedKeys: [] }],
             syncStorage: countingStorage,
@@ -503,5 +503,67 @@ layer(TestLayer)("SyncServer.getSyncStream", (it) => {
       expect(yield* takeChangedIdsUntil("note_11")).toEqual(["note_11"])
       expect(yield* Ref.get(versionReads)).toBeLessThanOrEqual(4)
     }).pipe(Effect.scoped),
+  )
+
+  it.effect(
+    "with a minimum read interval, a change is read at once and those within the interval after it together",
+    () =>
+      Effect.gen(function* () {
+        yield* reset
+
+        const syncStorage = yield* SyncStorage
+        const messages = yield* Queue.unbounded<SyncMessage>()
+
+        const recordNoteChange = (noteId: string) =>
+          syncStorage.appendChanges({
+            changes: [{ view: { name: "Notes" }, audience: { key: "Organization:org_1" }, ids: [noteId] }],
+            clientMutation: Option.none(),
+          })
+
+        yield* Effect.forkScoped(
+          Stream.runForEach(
+            openSyncStream({
+              options: { pageSize: 100, minReadInterval: "1 second" },
+              request: emptyRequest,
+              viewReaders: [
+                {
+                  readers: [
+                    {
+                      view: { name: "Notes" },
+                      audience: { key: "Organization:org_1" },
+                      listRows: (selection) =>
+                        Effect.succeed(
+                          RowSelection.$match(selection, {
+                            RowsPage: () => [],
+                            RowsWithIds: ({ ids }) => ids.map((id) => ({ id, row: {} })),
+                          }),
+                        ),
+                    },
+                  ],
+                  refusedKeys: [],
+                },
+              ],
+              syncStorage,
+              syncReactivity: yield* SyncReactivity,
+            }),
+            (message) => Queue.offer(messages, message),
+          ),
+        )
+
+        yield* Queue.take(messages)
+        yield* recordNoteChange("note_1")
+
+        expect(yield* Queue.take(messages)).toMatchObject({ changed: [{ id: "note_1" }] })
+
+        yield* recordNoteChange("note_2")
+        yield* TestClock.adjust("999 millis")
+        yield* recordNoteChange("note_3")
+
+        expect(yield* Queue.size(messages)).toBe(0)
+
+        yield* TestClock.adjust("1 millis")
+
+        expect(yield* Queue.take(messages)).toMatchObject({ changed: [{ id: "note_2" }, { id: "note_3" }] })
+      }).pipe(Effect.scoped),
   )
 })

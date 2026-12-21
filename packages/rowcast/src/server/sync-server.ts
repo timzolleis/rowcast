@@ -61,7 +61,7 @@ const Service =
             )
 
             return openSyncStream({
-              pageSize: definition.sync.options.pageSize,
+              options: definition.sync.options,
               viewReaders,
               request,
               syncStorage,
