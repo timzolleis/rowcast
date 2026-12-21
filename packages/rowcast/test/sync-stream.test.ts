@@ -4,7 +4,6 @@ import { Array, Deferred, Duration, Effect, Exit, Layer, Option, Queue, Ref, Str
 import { TestClock } from "effect/testing"
 import { SqlClient } from "effect/sql"
 import { CurrentMutation } from "../src/current-mutation.ts"
-import { RowSelection } from "../src/row-selection.ts"
 import { PgSyncStorage } from "../src/server/pg-sync-storage.ts"
 import { SyncStorage, SyncStorageError } from "../src/server/sync-storage.ts"
 import { messageBufferSize, openSyncStream } from "../src/server/sync-stream.ts"
@@ -139,7 +138,8 @@ layer(TestLayer)("SyncServer.getSyncStream", (it) => {
               {
                 view: { name: "Notes" },
                 audience: { key: "Organization:org_1" },
-                listRows: () => Effect.die("the read broke"),
+                listRowsPage: () => Effect.die("the read broke"),
+                listRowsAtVersions: () => Effect.die("the read broke"),
               },
             ],
             refusedKeys: [],
@@ -387,19 +387,14 @@ layer(TestLayer)("SyncServer.getSyncStream", (it) => {
       const pagingReader: ViewAudienceReader = {
         view: { name: "Notes" },
         audience: { key: "Organization:org_1" },
-        listRows: (selection) =>
+        listRowsPage: ({ lastId }) =>
           Effect.as(
             Ref.update(pageReads, (readCount) => readCount + 1),
-            RowSelection.$match(selection, {
-              RowsWithIds: () => [],
-              RowsPage: ({ lastId }) =>
-                noteRows
-                  .filter(({ id }) =>
-                    Option.match(lastId, { onNone: () => true, onSome: (pageLastId) => id > pageLastId }),
-                  )
-                  .slice(0, 1),
-            }),
+            noteRows
+              .filter(({ id }) => Option.match(lastId, { onNone: () => true, onSome: (pageLastId) => id > pageLastId }))
+              .slice(0, 1),
           ),
+        listRowsAtVersions: () => Effect.succeed([]),
       }
 
       const pullMessages = yield* Stream.toPull(
@@ -441,18 +436,15 @@ layer(TestLayer)("SyncServer.getSyncStream", (it) => {
       const gatedReader: ViewAudienceReader = {
         view: { name: "Notes" },
         audience: { key: "Organization:org_1" },
-        listRows: (selection) =>
-          RowSelection.$match(selection, {
-            RowsPage: () => Effect.succeed([]),
-            RowsWithIds: ({ ids }) =>
-              Effect.gen(function* () {
-                if (ids.includes("note_1")) {
-                  yield* Deferred.succeed(changeReadStarted, undefined)
-                  yield* Deferred.await(changeReadReleased)
-                }
+        listRowsPage: () => Effect.succeed([]),
+        listRowsAtVersions: (rowVersions) =>
+          Effect.gen(function* () {
+            if (rowVersions.some(({ rowId }) => rowId === "note_1")) {
+              yield* Deferred.succeed(changeReadStarted, undefined)
+              yield* Deferred.await(changeReadReleased)
+            }
 
-                return ids.map((id) => ({ id, row: {} }))
-              }),
+            return rowVersions.map(({ rowId }) => ({ id: rowId, row: {} }))
           }),
       }
 

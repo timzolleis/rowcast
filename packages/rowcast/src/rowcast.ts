@@ -1,10 +1,13 @@
-import { Effect, Schema } from "effect"
+import { Effect, Option, Schema } from "effect"
 import type { Duration } from "effect"
 import { HttpApiEndpoint, HttpApiSchema } from "effect/http-api"
 import { Rpc } from "effect/rpc"
-import type { AudienceClass, AudienceKeyFields, SyncMode } from "./audience.ts"
+import { RowSelection } from "./row-selection.ts"
+import { shareRowReads } from "./server/shared-row-reads.ts"
+import type { AudienceClass, AudienceKeyFields, AudienceValue, SyncMode } from "./audience.ts"
 import type { ViewReaders } from "./server/sync-stream.ts"
 import { SyncMessage, SyncRequest } from "./sync-message.ts"
+import type { SyncedRow } from "./sync-message.ts"
 import type { SyncedView, SyncedViewService, ViewChangeRoute } from "./synced-view.ts"
 
 const defaultPageSize = 500
@@ -93,6 +96,25 @@ const makeWithViews = <Name extends string, ViewServices, AudienceRequirements>(
         const audienceImplementation = yield* Effect.service(syncedView.audience)
         const viewDefinition = yield* Effect.service(syncedView.service)
 
+        const listRows = (
+          audience: AudienceValue<AudienceName, Fields>,
+          selection: RowSelection,
+        ): Effect.Effect<ReadonlyArray<SyncedRow>> =>
+          Effect.flatMap(viewDefinition.list({ audience, selection }), (viewRows) =>
+            Effect.forEach(viewRows, (viewRow) =>
+              Effect.map(encodeRow(viewRow), (encodedRow) => ({ id: syncedView.id(viewRow), row: encodedRow })),
+            ),
+          ).pipe(Effect.orDie)
+
+        const listSharedRows = yield* shareRowReads({
+          pageSize: options.pageSize,
+          listRowsWithIds: ({ audienceKey, ids }) =>
+            Option.match(syncedView.audience.decodeKey(audienceKey), {
+              onNone: () => Effect.succeed([]),
+              onSome: (audience) => listRows(audience, RowSelection.RowsWithIds({ ids })),
+            }),
+        })
+
         return {
           changeRoutes: viewDefinition.changes,
           readers: (watchedAudienceKeys) =>
@@ -101,12 +123,8 @@ const makeWithViews = <Name extends string, ViewServices, AudienceRequirements>(
               readers: held.map((audience) => ({
                 view: { name: syncedView.name },
                 audience,
-                listRows: (selection) =>
-                  Effect.flatMap(viewDefinition.list({ audience, selection }), (viewRows) =>
-                    Effect.forEach(viewRows, (viewRow) =>
-                      Effect.map(encodeRow(viewRow), (encodedRow) => ({ id: syncedView.id(viewRow), row: encodedRow })),
-                    ),
-                  ).pipe(Effect.orDie),
+                listRowsPage: (page) => listRows(audience, RowSelection.RowsPage(page)),
+                listRowsAtVersions: (rowVersions) => listSharedRows(audience.key, rowVersions),
               })),
             })),
         }

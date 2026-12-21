@@ -1,11 +1,10 @@
 import { Effect, HashMap, Option, Queue, Ref, Stream } from "effect"
 import type { Cause } from "effect"
-import { RowSelection } from "../row-selection.ts"
 import { AudienceDropped, AudienceRefused, RowsFrame, MutationsApplied } from "../sync-message.ts"
 import type { SyncedRow, SyncMessage, SyncRequest } from "../sync-message.ts"
 import { firstSyncVersion } from "../sync-version.ts"
 import type { SyncVersion } from "../sync-version.ts"
-import type { SyncStorage, SyncStorageError } from "./sync-storage.ts"
+import type { RowVersion, SyncStorage, SyncStorageError } from "./sync-storage.ts"
 import { clientSyncKey, everyStreamSyncKey, viewAudienceSyncKey } from "./sync-reactivity.ts"
 import type { SyncReactivity } from "./sync-reactivity.ts"
 
@@ -14,7 +13,11 @@ export const messageBufferSize = 16
 export type ViewAudienceReader = {
   readonly view: { readonly name: string }
   readonly audience: { readonly key: string }
-  readonly listRows: (selection: RowSelection) => Effect.Effect<ReadonlyArray<SyncedRow>>
+  readonly listRowsPage: (page: {
+    readonly lastId: Option.Option<string>
+    readonly limit: number
+  }) => Effect.Effect<ReadonlyArray<SyncedRow>>
+  readonly listRowsAtVersions: (rowVersions: ReadonlyArray<RowVersion>) => Effect.Effect<ReadonlyArray<SyncedRow>>
 }
 
 export type ViewReaders = {
@@ -119,7 +122,7 @@ export const openSyncStream = (input: {
             if (newestRowVersion === undefined) return
 
             const changedIds = rowVersions.map(({ rowId }) => rowId)
-            const syncedRows = yield* reader.listRows(RowSelection.RowsWithIds({ ids: changedIds }))
+            const syncedRows = yield* reader.listRowsAtVersions(rowVersions)
             const listedIds = new Set(syncedRows.map(({ id }) => id))
 
             const settledMutationIds = yield* syncStorage.listSettledMutationIds({
@@ -150,7 +153,7 @@ export const openSyncStream = (input: {
         }): Effect.Effect<void, SyncStorageError> =>
           Effect.gen(function* () {
             const { reader, loadCursor, lastId } = pageInput
-            const syncedRows = yield* reader.listRows(RowSelection.RowsPage({ lastId, limit: pageSize }))
+            const syncedRows = yield* reader.listRowsPage({ lastId, limit: pageSize })
             const lastRow = syncedRows.at(-1)
             const isLastPage = lastRow === undefined || syncedRows.length < pageSize
 
