@@ -25,6 +25,9 @@ import type { AnyAudienceClass, AudienceClassValue } from "../audience.ts"
 import { CurrentMutation, OnMutationSent } from "../current-mutation.ts"
 import { RowsFrame, SyncMessage } from "../sync-message.ts"
 import type { SyncRequest } from "../sync-message.ts"
+import type { MutationHttpApi } from "../mutation-middleware.ts"
+import type { SyncEndpoint } from "../rowcast.ts"
+import type { HttpMethod } from "effect/http"
 import type { SyncedView } from "../synced-view.ts"
 import {
   emptyClientState,
@@ -559,10 +562,25 @@ export type SyncRpcGroupCheck<Rpcs extends Rpc.Any, SyncName extends string> = [
   ? unknown
   : { readonly "This group has no sync RPC. Add it with": `RpcGroup.make(..., ${SyncName}.rpc)` }
 
+type WriteNamesWithoutMutationMiddleware<Endpoints> =
+  Endpoints extends Pick<SyncEndpoint, "~Success">
+    ? never
+    : Endpoints extends HttpApiEndpoint.Constraint & { readonly method: HttpMethod.HttpMethod.WithBody }
+      ? [MutationHttpApi] extends [HttpApiEndpoint.Middleware<Endpoints>]
+        ? never
+        : HttpApiEndpoint.Identifier<Endpoints>
+      : never
+
 export type SyncHttpApiCheck<Groups extends HttpApiGroup.Constraint, SyncName extends string> = [SyncName] extends [
   HttpApiEndpoint.Identifier<HttpApiGroup.Endpoints<Groups>>,
 ]
-  ? unknown
+  ? [WriteNamesWithoutMutationMiddleware<HttpApiGroup.Endpoints<Groups>>] extends [never]
+    ? unknown
+    : {
+        readonly "Add .middleware(MutationMiddleware.HttpApi) after these endpoints. They can write and lack it": WriteNamesWithoutMutationMiddleware<
+          HttpApiGroup.Endpoints<Groups>
+        >
+      }
   : { readonly "This API has no sync endpoint. Add it to a group with": `.add(${SyncName}.endpoint(path))` }
 
 const methodsPerGroup = <ApiClient>(apiClient: ApiClient): ReadonlyArray<unknown> =>

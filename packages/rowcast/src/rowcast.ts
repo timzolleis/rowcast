@@ -26,6 +26,8 @@ const syncEndpoint = <const Name extends string, const Path extends `/${string}`
     success: HttpApiSchema.StreamSse({ data: SyncMessage, keepAlive: options?.keepAlive ?? defaultKeepAlive }),
   })
 
+export type SyncEndpoint = ReturnType<typeof syncEndpoint>
+
 export type RowcastOptions = { readonly pageSize: number }
 
 export type ResolvedView<AudienceRequirements> = {

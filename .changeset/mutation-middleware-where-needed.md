@@ -2,4 +2,4 @@
 "@rowcast/core": patch
 ---
 
-`layerRpc` and `layerHttpApi` no longer demand `MutationMiddleware` on every RPC and endpoint. Only those an action sends need it, so an API that only syncs views needs none. An action that sends no request through it logs an error and drops its optimistic row, instead of showing it forever.
+`MutationMiddleware` is no longer demanded on every RPC and endpoint. `layerHttpApi` demands it on endpoints that can write (POST, PUT, PATCH, DELETE), not on reads or sync endpoints. An RPC has no method, so `layerRpc` demands it on none. An action that sends no request through it logs an error and drops its optimistic row, instead of showing it forever.

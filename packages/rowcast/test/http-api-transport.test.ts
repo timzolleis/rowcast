@@ -50,7 +50,7 @@ const RenameNote = HttpApiEndpoint.post("RenameNote", "/notes/rename", {
   payload: Schema.Struct({ noteId: Schema.String, title: Schema.String }),
 })
 
-const RenameUntied = HttpApiEndpoint.post("RenameUntied", "/notes/rename-untied")
+const RenameUntied = HttpApiEndpoint.get("RenameUntied", "/notes/rename-untied")
 
 const NotesGroup = HttpApiGroup.make("notes")
   .add(RenameNote)
@@ -167,6 +167,29 @@ it("the sync endpoint is named after the Rowcast and sits at the given path", ()
 
   expect(syncEndpoint.path).toBe("/sync")
   expect(syncEndpoint.method).toBe("POST")
+})
+
+it("an API that can write without the mutation middleware is refused by the compiler, whatever the method", () => {
+  const notesApi = <const Endpoint extends HttpApiEndpoint.Constraint>(endpoint: Endpoint) =>
+    HttpApi.make("app").add(HttpApiGroup.make("notes").add(endpoint).add(AppSync.endpoint("/sync")))
+
+  const ReadNote = HttpApiEndpoint.get("ReadNote", "/notes")
+  const ReplaceNote = HttpApiEndpoint.put("ReplaceNote", "/notes")
+  const PatchNote = HttpApiEndpoint.patch("PatchNote", "/notes")
+  const DeleteNote = HttpApiEndpoint.delete("DeleteNote", "/notes")
+
+  expect(AppSyncClient.layerHttpApi(notesApi(ReadNote))).toBeDefined()
+  expect(AppSyncClient.layerHttpApi(notesApi(RenameNote.middleware(MutationMiddleware.HttpApi)))).toBeDefined()
+  expect(AppSyncClient.layerHttpApi(notesApi(MeetingSync.endpoint("/meeting-sync")))).toBeDefined()
+
+  // @ts-expect-error a POST lacks the middleware
+  expect(AppSyncClient.layerHttpApi(notesApi(RenameNote))).toBeDefined()
+  // @ts-expect-error a PUT lacks the middleware
+  expect(AppSyncClient.layerHttpApi(notesApi(ReplaceNote))).toBeDefined()
+  // @ts-expect-error a PATCH lacks the middleware
+  expect(AppSyncClient.layerHttpApi(notesApi(PatchNote))).toBeDefined()
+  // @ts-expect-error a DELETE lacks the middleware
+  expect(AppSyncClient.layerHttpApi(notesApi(DeleteNote))).toBeDefined()
 })
 
 it("an API without the sync endpoint is refused by the compiler", () => {

@@ -358,7 +358,7 @@ const AppApiClientLayer = Layer.effect(AppApiClient, HttpApiClient.make(AppApi))
 )
 ```
 
-It needs your `HttpClient`, and does not compile unless a group contains `AppSync.endpoint`.
+It needs your `HttpClient`, and does not compile unless a group contains `AppSync.endpoint` and every endpoint that can write (POST, PUT, PATCH, DELETE) has `MutationMiddleware.HttpApi`. Reads and sync endpoints don't need it. If other parts of your API write without actions, pass an `HttpApi` with only the sync group and the groups your actions send to.
 
 - `layer(openStream)` takes any function from a request to a stream of messages, for another transport or for tests.
 
@@ -410,7 +410,7 @@ const renameNote = syncClient.action(Notes, {
 
 Each action is a mutation with its own id. The optimistic row stays until the stream says that mutation is applied and settled, or `send` fails or is interrupted.
 
-The RPC or endpoint that `send` calls needs `MutationMiddleware`; others don't, so a client that only watches views needs none. If `send` succeeds without a request that passed through it, rowcast logs an error that names the view and drops the optimistic row, which the server could never settle.
+The RPC or endpoint that `send` calls needs `MutationMiddleware`. `layerHttpApi` checks this at compile time by method; an RPC has no method, so there it shows only when the action runs. If `send` succeeds without a request that passed through it, rowcast logs an error that names the view and drops the optimistic row, which the server could never settle.
 
 Each call runs in a span, `SyncClient.action`, with `send` inside it. Effect's RPC and HTTP clients send the trace to the server, so one trace runs from the optimistic row to the server's write. The IndexedDB store's reads and writes have spans too (`IndexedDbSyncRowStore.*`).
 
@@ -540,7 +540,7 @@ Built and tested (`packages/rowcast/src`):
 - `@rowcast/core/atom` (`syncedAtomFamily`, `syncedActionAtom`), tested the same way with an `AtomRegistry` and no React: also a failed send, two overlapping actions that both complete, a write that outlives its last reader, a client that outlives its last atom, a `ManagedRuntime` sharing the client through one memo map, and an on-demand watch that ends after the registry's idle time.
 - Two browser examples on the terminal example's server, `examples/notes-tanstack-db` (React, TanStack DB) and `examples/notes-effect-ui`. Each has a Playwright check (`test:browser`, Chromium only, not part of `pnpm test`) with two tabs: a note added in one tab shows in the other, a rename too, a reload shows the rows from IndexedDB with the network blocked, one tab holds the stream, and the other takes over when it closes.
 - Reconnects: a stream that ends is opened again after 1 second; while it keeps ending within 10 seconds and without a message, the delay doubles up to 30 seconds.
-- Compile errors, each with a test: an RPC group or an `HttpApi` that lacks the sync stream is refused by `layerRpc` and `layerHttpApi`.
+- Compile errors, each with a test: an RPC group or an `HttpApi` that lacks the sync stream is refused by `layerRpc` and `layerHttpApi`, and so is an `HttpApi` with a POST, PUT, PATCH or DELETE endpoint without `MutationMiddleware`.
 - An action whose `send` passes no `MutationMiddleware`, tested over HTTP: it is logged as an error and leaves no optimistic row behind.
 
 Not built:
