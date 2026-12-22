@@ -22,7 +22,6 @@ import type { HttpApi, HttpApiEndpoint, HttpApiGroup } from "effect/http-api"
 import { RpcClient } from "effect/rpc"
 import type { Rpc, RpcClientError, RpcGroup } from "effect/rpc"
 import type { AnyAudienceClass, AudienceClassValue } from "../audience.ts"
-import { CurrentMutation } from "../current-mutation.ts"
 import { RowsFrame, SyncMessage } from "../sync-message.ts"
 import type { SyncRequest } from "../sync-message.ts"
 import type { SyncedView } from "../synced-view.ts"
@@ -34,14 +33,13 @@ import {
   viewAudiencePair,
   requestForState,
   stateAfterMessage,
+  stateAfterSend,
   watchedKeysInAllTabs,
 } from "./client-state.ts"
 import type { ClientState, ClientView, PendingMutation, RowsEdit } from "./client-state.ts"
 import { SyncLeader } from "./sync-leader.ts"
 import { SyncRowStore } from "./sync-row-store.ts"
 import { FrameStored, LeaderStarted, MessageRelayed, TabMessage, TabStateChanged } from "./tab-message.ts"
-import { layerHttpApiClient, layerRpcClient } from "../mutation-middleware.ts"
-import type { MutationHttpApi, MutationRpc } from "../mutation-middleware.ts"
 
 export class SyncRpcMissing extends Data.TaggedError("SyncRpcMissing")<{ readonly syncName: string }> {}
 
@@ -87,7 +85,6 @@ export type OptimisticRows<Row, Audience> = {
 }
 
 export interface SyncClientService {
-  readonly clientId: string
   readonly watch: <Name extends string, Audience extends AnyAudienceClass, Row>(
     syncedView: SyncedView<Name, Audience, Row>,
     audience: AudienceClassValue<Audience>,
@@ -143,7 +140,6 @@ const openSyncClient = (input: {
     }
 
     const connectedKeysRef = yield* Ref.make<ReadonlyArray<string>>([])
-    const clientId = yield* syncRowStore.claimClientId(SecureRandom.uuidV4Unsafe())
 
     const confirmedRowsInStore = Effect.map(syncRowStore.loadViewAudiences, (storedViewAudiences) =>
       HashMap.fromIterable(
@@ -189,7 +185,7 @@ const openSyncClient = (input: {
             Ref.update(connectedKeysRef, (connectedKeys) =>
               connectedKeys.filter((connectedKey) => connectedKey !== audienceRefused.audienceKey),
             ),
-          MutationsApplied: () => Effect.void,
+          LatestVersions: () => Effect.void,
         })
 
         yield* SubscriptionRef.update(stateRef, (state) => stateAfterMessage({ state, message, views }))
@@ -206,7 +202,6 @@ const openSyncClient = (input: {
                   resets: rowsFrame.resets,
                   changedIds: rowsFrame.changed.map(({ id }) => id),
                   removedIds: rowsFrame.removedIds,
-                  settledMutationIds: rowsFrame.settledMutationIds,
                 }),
             },
             (relayedMessage): TabMessage => MessageRelayed.make({ message: relayedMessage }),
@@ -247,7 +242,6 @@ const openSyncClient = (input: {
               resets: frameStored.resets,
               changed: storedRows,
               removedIds: frameStored.removedIds,
-              settledMutationIds: frameStored.settledMutationIds,
             })
 
             yield* SubscriptionRef.update(stateRef, (state) => stateAfterMessage({ state, message, views }))
@@ -272,7 +266,6 @@ const openSyncClient = (input: {
               ),
               otherTabStates: new Map(state.otherTabStates).set(tabStateChanged.tabId, {
                 watchedAudienceKeys: tabStateChanged.watchedAudienceKeys,
-                unsettledMutationIds: tabStateChanged.unsettledMutationIds,
               }),
             }))
 
@@ -310,6 +303,20 @@ const openSyncClient = (input: {
       ),
     )
 
+    const settleAfterSend = ({ mutationId, viewName }: PendingMutation) =>
+      Effect.gen(function* () {
+        const { watchedAudienceKeys } = yield* SubscriptionRef.get(stateRef)
+
+        const latestVersions = yield* openStream({ latestVersionsOf: viewName, watchedAudienceKeys, cursors: [] }).pipe(
+          Stream.filter(SyncMessage.guards.LatestVersions),
+          Stream.runHead,
+          Effect.flatMap(Effect.fromOption),
+          Effect.retry(reconnectSchedule),
+        )
+
+        yield* SubscriptionRef.update(stateRef, (state) => stateAfterSend({ state, mutationId, latestVersions, views }))
+      })
+
     const watchedKeys = watchedKeysInAllTabs
 
     const connectUntilStreamEnds = Effect.gen(function* () {
@@ -319,7 +326,7 @@ const openSyncClient = (input: {
       yield* Ref.set(connectedKeysRef, watchedAudienceKeys)
 
       const [streamDuration, appliedMessageCount] = yield* openStream(
-        requestForState({ clientId, state, watchedAudienceKeys, views }),
+        requestForState({ state, watchedAudienceKeys, views }),
       ).pipe(
         Stream.mapEffect((message) => withStoreAndStateInStep(applyMessage(message))),
         Stream.runCount,
@@ -446,7 +453,6 @@ const openSyncClient = (input: {
     }
 
     const service: SyncClientService = {
-      clientId,
       watch: (syncedView, audience) =>
         Stream.map(watchRowPerId(syncedView, audience), (rowPerId) => [...rowPerId.values()]),
       watchChanges: <Name extends string, Audience extends AnyAudienceClass, Row>(
@@ -517,8 +523,7 @@ const openSyncClient = (input: {
             mutationId,
             viewName: syncedView.name,
             editRows,
-            touchedPairKeys: Option.none(),
-            confirmedPairKeys: [],
+            settlesAt: Option.none(),
           }
 
           yield* SubscriptionRef.update(stateRef, (state) => ({
@@ -527,13 +532,13 @@ const openSyncClient = (input: {
           }))
 
           return yield* definition.send(actionInput).pipe(
-            Effect.provideService(CurrentMutation, Option.some({ clientId, mutationId })),
             Effect.onError(() =>
               SubscriptionRef.update(stateRef, (state) => ({
                 ...state,
                 pendingMutations: state.pendingMutations.filter((current) => current.mutationId !== mutationId),
               })),
             ),
+            Effect.tap(() => Effect.forkIn(settleAfterSend(pendingMutation), clientScope)),
           )
         }),
     }
@@ -541,39 +546,15 @@ const openSyncClient = (input: {
     return service
   })
 
-type RpcTagsWithoutMutationMiddleware<Rpcs> = Rpcs extends Rpc.Any
-  ? [MutationRpc] extends [Rpc.Middleware<Rpcs>]
-    ? never
-    : Rpc.Tag<Rpcs>
-  : never
+export type SyncRpcGroupCheck<Rpcs extends Rpc.Any, SyncName extends string> = [SyncName] extends [Rpc.Tag<Rpcs>]
+  ? unknown
+  : { readonly "This group has no sync RPC. Add it with": `RpcGroup.make(..., ${SyncName}.rpc)` }
 
-export type SyncRpcGroupCheck<Rpcs extends Rpc.Any, SyncName extends string> = [
-  RpcTagsWithoutMutationMiddleware<Rpcs>,
-] extends [never]
-  ? [SyncName] extends [Rpc.Tag<Rpcs>]
-    ? unknown
-    : { readonly "This group has no sync RPC. Add it with": `RpcGroup.make(..., ${SyncName}.rpc)` }
-  : {
-      readonly "Add .middleware(MutationMiddleware.Rpc) to this group. These RPCs lack it": RpcTagsWithoutMutationMiddleware<Rpcs>
-    }
-
-type EndpointNamesWithoutMutationMiddleware<Endpoints> = Endpoints extends HttpApiEndpoint.Constraint
-  ? [MutationHttpApi] extends [HttpApiEndpoint.Middleware<Endpoints>]
-    ? never
-    : HttpApiEndpoint.Identifier<Endpoints>
-  : never
-
-export type SyncHttpApiCheck<Groups extends HttpApiGroup.Constraint, SyncName extends string> = [
-  EndpointNamesWithoutMutationMiddleware<HttpApiGroup.Endpoints<Groups>>,
-] extends [never]
-  ? [SyncName] extends [HttpApiEndpoint.Identifier<HttpApiGroup.Endpoints<Groups>>]
-    ? unknown
-    : { readonly "This API has no sync endpoint. Add it to a group with": `.add(${SyncName}.endpoint(path))` }
-  : {
-      readonly "Add .middleware(MutationMiddleware.HttpApi) after the last .add of each group. These endpoints lack it": EndpointNamesWithoutMutationMiddleware<
-        HttpApiGroup.Endpoints<Groups>
-      >
-    }
+export type SyncHttpApiCheck<Groups extends HttpApiGroup.Constraint, SyncName extends string> = [SyncName] extends [
+  HttpApiEndpoint.Identifier<HttpApiGroup.Endpoints<Groups>>,
+]
+  ? unknown
+  : { readonly "This API has no sync endpoint. Add it to a group with": `.add(${SyncName}.endpoint(path))` }
 
 const methodsPerGroup = <ApiClient>(apiClient: ApiClient): ReadonlyArray<unknown> =>
   Predicate.isObjectKeyword(apiClient) ? Object.values(apiClient) : []
@@ -632,7 +613,7 @@ const Service =
 
             return layer((request) => rpcClient[definition.sync.name](request))
           }),
-        ).pipe(Layer.provide(layerRpcClient)),
+        ),
       layerHttpApi: <ApiId extends string, Groups extends HttpApiGroup.Constraint>(
         api: HttpApi.HttpApi<ApiId, Groups> & SyncHttpApiCheck<Groups, SyncName>,
         options?: { readonly baseUrl?: URL | string | undefined },
@@ -648,7 +629,7 @@ const Service =
 
             return layer((request) => Stream.unwrap(syncMethods[definition.sync.name]({ payload: request })))
           }),
-        ).pipe(Layer.provide(layerHttpApiClient)),
+        ),
     })
   }
 

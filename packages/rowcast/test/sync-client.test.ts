@@ -11,7 +11,6 @@ import { PgSyncStorage } from "../src/server/pg-sync-storage.ts"
 import { SyncReactivity } from "../src/server/sync-reactivity.ts"
 import type { SyncRequest } from "../src/sync-message.ts"
 import { SyncVersion } from "../src/sync-version.ts"
-import { MutationMiddleware } from "../src/mutation-middleware.ts"
 import {
   AppStore,
   AppSync,
@@ -48,9 +47,7 @@ const TouchNothing = Rpc.make("TouchNothing")
 
 const ReadTraceId = Rpc.make("ReadTraceId", { success: Schema.String })
 
-const AppRpcs = RpcGroup.make(RenameNote, RefuseRename, TouchNothing, ReadTraceId, AppSync.rpc)
-  .middleware(SessionRpc)
-  .middleware(MutationMiddleware.Rpc)
+const AppRpcs = RpcGroup.make(RenameNote, RefuseRename, TouchNothing, ReadTraceId, AppSync.rpc).middleware(SessionRpc)
 
 const AppRpcsLayer = AppRpcs.toLayer(
   Effect.gen(function* () {
@@ -66,7 +63,7 @@ const AppRpcsLayer = AppRpcs.toLayer(
           ])
 
           yield* syncServer.handleEvent(NoteWrittenEvent.make({ organizationId: "org_1", noteId }))
-        }),
+        }).pipe(Effect.orDie),
       RefuseRename: () => Effect.fail(new RenameRefused()),
       TouchNothing: () => Effect.void,
       ReadTraceId: () => Effect.orDie(Effect.map(Effect.currentSpan, (handlerSpan) => handlerSpan.traceId)),
@@ -90,9 +87,7 @@ const AppSyncClientLayer = Layer.unwrap(
 const TestLayer = AppSyncClientLayer.pipe(
   Layer.provideMerge(Layer.effect(AppRpcClient, makeAppRpcClient)),
   Layer.provideMerge(AppRpcsLayer),
-  Layer.provideMerge(
-    Layer.mergeAll(SessionRpcLayer, MutationMiddleware.layerRpc, MutationMiddleware.layerRpcClient, AppSyncServerLayer),
-  ),
+  Layer.provideMerge(Layer.mergeAll(SessionRpcLayer, AppSyncServerLayer)),
   Layer.provideMerge(PgSyncStorage.layer),
   Layer.provideMerge(Layer.mergeAll(SyncReactivity.layerMemory, AppStore.layer, SyncRowStore.layerMemory)),
   Layer.provideMerge(PgliteClient.layer()),
@@ -382,7 +377,6 @@ clientTest(
       const shownNotes = yield* Stream.runHead(restartedClient.watch(Notes, organizationOne))
 
       return {
-        clientId: restartedClient.clientId,
         shownNotes: Option.getOrThrow(shownNotes),
         sentRequest: yield* Queue.take(sentRequests),
       }
@@ -391,8 +385,6 @@ clientTest(
     const { sentRequest } = restarted
 
     expect(restarted.shownNotes).toEqual([{ noteId: "note_1", title: "One" }])
-    expect(restarted.clientId).toBe(syncClient.clientId)
-    expect(sentRequest.clientId).toBe(syncClient.clientId)
     expect(sentRequest.cursors).toMatchObject([{ viewName: "Notes", audienceKey: "Organization:org_1" }])
     expect(sentRequest.cursors[0]?.cursor).toBeGreaterThan(0)
   }),
@@ -409,7 +401,10 @@ const openTab = (input: {
     const tabLayer = AppSyncClient.layer((request) =>
       Stream.unwrap(
         Effect.as(
-          Ref.update(input.streamOpenCount, (openCount) => openCount + 1),
+          Ref.update(
+            input.streamOpenCount,
+            (openCount) => openCount + (request.latestVersionsOf === undefined ? 1 : 0),
+          ),
           rpcClient.AppSync(request),
         ),
       ),
@@ -445,7 +440,6 @@ clientTest(
     yield* takeUntil(followerStates, hasTitles("One"))
 
     expect(yield* Ref.get(streamOpenCount)).toBe(1)
-    expect(followerTab.syncClient.clientId).toBe(leaderTab.syncClient.clientId)
 
     yield* followerTab.closeTab
     yield* leaderTab.closeTab
@@ -591,15 +585,8 @@ clientTest(
   }),
 )
 
-it("a group without the write confirmation middleware is refused by the compiler", () => {
-  const UnconfirmedRpcs = RpcGroup.make(RenameNote, AppSync.rpc).middleware(SessionRpc)
-
-  // @ts-expect-error the group lacks .middleware(MutationMiddleware.Rpc)
-  expect(AppSyncClient.layerRpc(UnconfirmedRpcs)).toBeDefined()
-})
-
 it("a group without the sync RPC is refused by the compiler", () => {
-  const RpcsWithoutSync = RpcGroup.make(RenameNote).middleware(MutationMiddleware.Rpc)
+  const RpcsWithoutSync = RpcGroup.make(RenameNote)
 
   // @ts-expect-error the group lacks AppSync.rpc
   expect(AppSyncClient.layerRpc(RpcsWithoutSync)).toBeDefined()
@@ -778,8 +765,6 @@ clientTest(
     })
 
     yield* renameNote({ noteId: "note_1", title: "Plain" })
-
-    expect(insecureTab.syncClient.clientId).toHaveLength(36)
 
     yield* insecureTab.closeTab
   }),

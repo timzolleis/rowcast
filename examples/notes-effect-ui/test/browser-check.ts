@@ -66,7 +66,9 @@ const check = async (name: string, runCheck: () => Promise<string>) => {
 const isRpcUrl = (url: URL) => url.pathname.startsWith("/rpc")
 
 const isSyncStreamRequest = (request: Request) =>
-  isRpcUrl(new URL(request.url())) && (request.postData() ?? "").includes('"tag":"AppSync"')
+  isRpcUrl(new URL(request.url())) &&
+  (request.postData() ?? "").includes('"tag":"AppSync"') &&
+  !(request.postData() ?? "").includes('"latestVersionsOf"')
 
 const trackSyncStreams = (page: Page) => {
   const openSyncStreams = new Set<Request>()

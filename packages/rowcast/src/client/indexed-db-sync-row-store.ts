@@ -12,6 +12,7 @@ const keySeparator = "\u0000"
 
 const legacyMetaTable = IndexedDbTable.make({ name: "meta", schema: Schema.Struct({}) })
 
+/** No longer read. Dropping it needs a version change, which waits until every open tab has closed the database. */
 const clientTable = IndexedDbTable.make({
   name: "client",
   schema: Schema.Struct({ clientId: Schema.String }),
@@ -47,23 +48,8 @@ const syncRowStoreSchema = IndexedDbDatabase.make(
     }),
 ).add(IndexedDbVersion.make(clientTable, viewAudienceTable, syncedRowTable), (legacyQuery, clientQuery) =>
   Effect.gen(function* () {
-    const legacyClientId = yield* Effect.callback<Option.Option<string>>((resume) => {
-      const clientIdRequest = legacyQuery.transaction.objectStore("meta").get("clientId")
-
-      clientIdRequest.addEventListener("success", () =>
-        resume(Effect.succeed(Schema.decodeUnknownOption(Schema.String)(clientIdRequest.result))),
-      )
-
-      clientIdRequest.addEventListener("error", () => resume(Effect.succeed(Option.none())))
-    })
-
     yield* legacyQuery.deleteObjectStore("meta")
     yield* clientQuery.createObjectStore("client")
-
-    yield* Option.match(legacyClientId, {
-      onNone: () => Effect.void,
-      onSome: (clientId) => clientQuery.from("client").insert({ clientId }),
-    })
   }),
 )
 
@@ -83,25 +69,11 @@ export const layerIndexedDb = (databaseName: string) =>
     SyncRowStore,
     Effect.gen(function* () {
       const queryBuilder = yield* syncRowStoreSchema.getQueryBuilder
-      const clientQuery = queryBuilder.from("client")
       const viewAudienceQuery = queryBuilder.from("viewAudiences")
       const syncedRowQuery = queryBuilder.from("rows")
 
       return SyncRowStore.of({
         isSharedBetweenTabs: true,
-        claimClientId: (candidateClientId) =>
-          clientQuery
-            .select()
-            .first()
-            .pipe(
-              Effect.map((storedClient) => storedClient.clientId),
-              Effect.catchTag("NoSuchElementError", () =>
-                Effect.as(clientQuery.insert({ clientId: candidateClientId }), candidateClientId),
-              ),
-              queryBuilder.withTransaction({ tables: ["client"], mode: "readwrite" }),
-              Effect.orDie,
-              Effect.withSpan("IndexedDbSyncRowStore.claimClientId"),
-            ),
         loadRows: (input) => {
           const viewAudienceKey = viewAudienceRecordKey(input)
 

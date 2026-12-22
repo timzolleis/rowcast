@@ -17,8 +17,6 @@ export { SyncLeader } from "./client/sync-leader.ts"
 
 export { SyncRowStore } from "./client/sync-row-store.ts"
 
-export { CurrentMutation } from "./current-mutation.ts"
-
 export { RowSelection } from "./row-selection.ts"
 
 export { Rowcast } from "./rowcast.ts"
@@ -45,11 +43,9 @@ export {
   RowsFrame,
   SyncMessage,
   SyncRequest,
-  MutationsApplied,
+  LatestVersions,
 } from "./sync-message.ts"
 
 export { SyncVersion } from "./sync-version.ts"
 
 export { SyncedView, ViewChange } from "./synced-view.ts"
-
-export { MutationMiddleware } from "./mutation-middleware.ts"

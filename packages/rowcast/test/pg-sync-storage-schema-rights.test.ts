@@ -1,6 +1,6 @@
 import { PgClient } from "@effect/sql-pg"
 import { expect, it } from "@effect/vitest"
-import { Cause, Context, Effect, Layer, Option, Redacted } from "effect"
+import { Cause, Context, Effect, Layer, Redacted } from "effect"
 import { SqlClient } from "effect/sql"
 import { Client } from "pg"
 import { describe } from "vitest"
@@ -89,7 +89,6 @@ describe.skipIf(postgresUrl === undefined)("PgSyncStorage for a role that owns o
 
             yield* syncStorage.appendChanges({
               changes: [{ ...notesForOrganizationOne, ids: ["note_1"] }],
-              clientMutation: Option.none(),
             })
 
             expect(yield* syncStorage.getLatestVersion(notesForOrganizationOne)).toBe(1)
@@ -102,9 +101,7 @@ describe.skipIf(postgresUrl === undefined)("PgSyncStorage for a role that owns o
           }).pipe(Effect.provide(roleLayer))
 
           expect(tableNames).toEqual([
-            "sync_applied_mutations",
             "sync_migrations",
-            "sync_mutation_rows",
             "sync_pending_changes",
             "sync_row_versions",
             "sync_version_counters",

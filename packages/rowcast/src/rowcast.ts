@@ -29,6 +29,7 @@ const syncEndpoint = <const Name extends string, const Path extends `/${string}`
 export type RowcastOptions = { readonly pageSize: number }
 
 export type ResolvedView<AudienceRequirements> = {
+  readonly name: string
   readonly changeRoutes: ReadonlyArray<ViewChangeRoute>
   readonly readers: (
     watchedAudienceKeys: ReadonlyArray<string>,
@@ -94,6 +95,7 @@ const makeWithViews = <Name extends string, ViewServices, AudienceRequirements>(
         const viewDefinition = yield* Effect.service(syncedView.service)
 
         return {
+          name: syncedView.name,
           changeRoutes: viewDefinition.changes,
           readers: (watchedAudienceKeys) =>
             Effect.map(audienceImplementation.heldAudiences(watchedAudienceKeys), ({ held, refusedKeys }) => ({

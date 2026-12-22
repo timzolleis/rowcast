@@ -1,7 +1,8 @@
-import { Equal, HashMap, Option, Schema } from "effect"
+import { HashMap, Option, Schema } from "effect"
 import type { SyncMode } from "../audience.ts"
 import { SyncMessage } from "../sync-message.ts"
-import type { SyncRequest } from "../sync-message.ts"
+import type { LatestVersions, SyncRequest } from "../sync-message.ts"
+import { firstSyncVersion } from "../sync-version.ts"
 import type { SyncVersion } from "../sync-version.ts"
 
 export type ClientView = { readonly name: string; readonly audienceName: string; readonly syncMode: SyncMode }
@@ -19,13 +20,11 @@ export type PendingMutation = {
   readonly mutationId: string
   readonly viewName: string
   readonly editRows: RowsEdit<unknown>
-  readonly touchedPairKeys: Option.Option<ReadonlyArray<ViewAudiencePair>>
-  readonly confirmedPairKeys: ReadonlyArray<ViewAudiencePair>
+  readonly settlesAt: Option.Option<LatestVersions["versions"]>
 }
 
 export const TabState = Schema.Struct({
   watchedAudienceKeys: Schema.Array(Schema.String),
-  unsettledMutationIds: Schema.Array(Schema.String),
 })
 
 export type TabState = typeof TabState.Type
@@ -57,9 +56,6 @@ export const viewAudiencePair = (input: ViewAudiencePair): ViewAudiencePair => (
   audienceKey: input.audienceKey,
 })
 
-const hasPair = (pairs: ReadonlyArray<ViewAudiencePair>, pair: ViewAudiencePair) =>
-  pairs.some((listedPair) => Equal.equals(listedPair, pair))
-
 const isSyncedPair = (input: {
   readonly pair: ViewAudiencePair
   readonly watchedAudienceKeys: ReadonlyArray<string>
@@ -80,17 +76,20 @@ const isSettled = (input: {
   const { state, pendingMutation, views } = input
   const { watchedAudienceKeys } = state
 
-  return Option.match(pendingMutation.touchedPairKeys, {
+  return Option.match(pendingMutation.settlesAt, {
     onNone: () => false,
-    onSome: (touchedPairKeys) =>
-      touchedPairKeys
-        .filter(
-          (touchedPairKey) =>
-            touchedPairKey.viewName === pendingMutation.viewName &&
-            HashMap.has(state.confirmedRowsPerPairKey, touchedPairKey) &&
-            isSyncedPair({ pair: touchedPairKey, watchedAudienceKeys, views }),
+    onSome: (versions) =>
+      versions.every(({ version, ...versionPair }) => {
+        const pair = viewAudiencePair(versionPair)
+        const confirmedRows = HashMap.get(state.confirmedRowsPerPairKey, pair)
+
+        return (
+          pair.viewName !== pendingMutation.viewName ||
+          Option.isNone(confirmedRows) ||
+          !isSyncedPair({ pair, watchedAudienceKeys, views }) ||
+          Option.getOrElse(confirmedRows.value.cursor, () => firstSyncVersion) >= version
         )
-        .every((touchedPairKey) => hasPair(pendingMutation.confirmedPairKeys, touchedPairKey)),
+      }),
   })
 }
 
@@ -132,11 +131,6 @@ export const stateAfterMessage = (input: {
                 ? Option.none()
                 : confirmedRows.cursor,
         }),
-        pendingMutations: state.pendingMutations.map((pendingMutation) =>
-          rowsFrame.settledMutationIds.includes(pendingMutation.mutationId)
-            ? { ...pendingMutation, confirmedPairKeys: [...pendingMutation.confirmedPairKeys, framePairKey] }
-            : pendingMutation,
-        ),
       }
     },
     AudienceDropped: (audienceDropped) => ({
@@ -147,31 +141,32 @@ export const stateAfterMessage = (input: {
       ...state,
       refusedAudienceKeys: [...state.refusedAudienceKeys, audienceRefused.audienceKey],
     }),
-    MutationsApplied: (mutationsApplied) => ({
-      ...state,
-      pendingMutations: state.pendingMutations.map((pendingMutation) => {
-        const appliedMutation = mutationsApplied.mutations.find(
-          ({ mutationId }) => mutationId === pendingMutation.mutationId,
-        )
-
-        return appliedMutation === undefined
-          ? pendingMutation
-          : {
-              ...pendingMutation,
-              touchedPairKeys: Option.some(appliedMutation.changedViewAudiences.map(viewAudiencePair)),
-            }
-      }),
-    }),
+    LatestVersions: () => state,
   })
 
   return withoutSettledMutations(nextState, views)
 }
 
+export const stateAfterSend = (input: {
+  readonly state: ClientState
+  readonly mutationId: string
+  readonly latestVersions: LatestVersions
+  readonly views: ReadonlyArray<ClientView>
+}): ClientState =>
+  withoutSettledMutations(
+    {
+      ...input.state,
+      pendingMutations: input.state.pendingMutations.map((pendingMutation) =>
+        pendingMutation.mutationId === input.mutationId
+          ? { ...pendingMutation, settlesAt: Option.some(input.latestVersions.versions) }
+          : pendingMutation,
+      ),
+    },
+    input.views,
+  )
+
 export const ownTabState = (state: ClientState): TabState => ({
   watchedAudienceKeys: state.watchedAudienceKeys.toSorted(),
-  unsettledMutationIds: state.pendingMutations
-    .filter((pendingMutation) => Option.isNone(pendingMutation.touchedPairKeys))
-    .map((pendingMutation) => pendingMutation.mutationId),
 })
 
 export const watchedKeysInAllTabs = (state: ClientState) =>
@@ -183,7 +178,6 @@ export const watchedKeysInAllTabs = (state: ClientState) =>
   ].toSorted()
 
 export const requestForState = (input: {
-  readonly clientId: string
   readonly state: ClientState
   readonly watchedAudienceKeys: ReadonlyArray<string>
   readonly views: ReadonlyArray<ClientView>
@@ -191,12 +185,7 @@ export const requestForState = (input: {
   const { state, watchedAudienceKeys, views } = input
 
   return {
-    clientId: input.clientId,
     watchedAudienceKeys,
-    unsettledMutationIds: [
-      ...ownTabState(state).unsettledMutationIds,
-      ...[...state.otherTabStates.values()].flatMap((tabState) => tabState.unsettledMutationIds),
-    ],
     cursors: HashMap.toEntries(state.confirmedRowsPerPairKey).flatMap(([pair, confirmedRows]) =>
       Option.match(confirmedRows.cursor, {
         onNone: () => [],

@@ -3,7 +3,6 @@ import { expect, layer } from "@effect/vitest"
 import { Array, Deferred, Duration, Effect, Exit, Layer, Option, Queue, Ref, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { SqlClient } from "effect/sql"
-import { CurrentMutation } from "../src/current-mutation.ts"
 import { RowSelection } from "../src/row-selection.ts"
 import { PgSyncStorage } from "../src/server/pg-sync-storage.ts"
 import { SyncStorage, SyncStorageError } from "../src/server/sync-storage.ts"
@@ -22,18 +21,15 @@ const TestLayer = AppSyncServerLayer.pipe(
 const currentUser = CurrentUser.of({ userId: "user_1", organizationIds: ["org_1"], readableBatchIds: ["batch_1"] })
 
 const emptyRequest: SyncRequest = {
-  clientId: "client_1",
   cursors: [],
   watchedAudienceKeys: [],
-  unsettledMutationIds: [],
 }
 
 const reset = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
   const appStore = yield* AppStore
 
-  yield* sql`truncate rowcast.pending_changes, rowcast.version_counters, rowcast.row_versions, rowcast.mutation_rows,
-    rowcast.applied_mutations`.pipe(Effect.orDie)
+  yield* sql`truncate rowcast.pending_changes, rowcast.version_counters, rowcast.row_versions`.pipe(Effect.orDie)
 
   yield* Ref.set(appStore.notes, [])
   yield* Ref.set(appStore.documents, [])
@@ -171,7 +167,6 @@ layer(TestLayer)("SyncServer.getSyncStream", (it) => {
             { id: "note_2", row: { noteId: "note_2", title: "Two" } },
           ],
           removedIds: [],
-          settledMutationIds: [],
         },
         {
           viewName: "Notes",
@@ -180,7 +175,6 @@ layer(TestLayer)("SyncServer.getSyncStream", (it) => {
           resets: false,
           changed: [{ id: "note_3", row: { noteId: "note_3", title: "Three" } }],
           removedIds: [],
-          settledMutationIds: [],
         },
       ])
     }),
@@ -212,7 +206,6 @@ layer(TestLayer)("SyncServer.getSyncStream", (it) => {
           resets: false,
           changed: [{ id: "note_2", row: { noteId: "note_2", title: "Two, edited" } }],
           removedIds: ["note_1"],
-          settledMutationIds: [],
         },
       ])
     }),
@@ -240,21 +233,6 @@ layer(TestLayer)("SyncServer.getSyncStream", (it) => {
         changed: [{ id: "note_1", row: { noteId: "note_1", title: "One" } }],
       })
     }).pipe(Effect.scoped),
-  )
-
-  it.effect("a client's own write is confirmed in the frame that brings its row", () =>
-    Effect.gen(function* () {
-      yield* reset
-      yield* writeNote({ noteId: "note_1", title: "One" })
-
-      yield* writeNote({ noteId: "note_1", title: "One, renamed" }).pipe(
-        Effect.provideService(CurrentMutation, Option.some({ clientId: "client_1", mutationId: "write_1" })),
-      )
-
-      expect(yield* firstMessages({ ...emptyRequest, cursors: [notesCursor(1)] }, 1)).toMatchObject([
-        { cursor: 2, settledMutationIds: ["write_1"] },
-      ])
-    }),
   )
 
   it.effect("a watched audience the user may access is loaded, one it may not is refused", () =>
@@ -298,35 +276,6 @@ layer(TestLayer)("SyncServer.getSyncStream", (it) => {
     }),
   )
 
-  it.effect("a reconnecting client learns which of its unconfirmed writes finished", () =>
-    Effect.gen(function* () {
-      yield* reset
-
-      const syncStorage = yield* SyncStorage
-
-      yield* writeNote({ noteId: "note_1", title: "One" }).pipe(
-        Effect.provideService(CurrentMutation, Option.some({ clientId: "client_1", mutationId: "write_1" })),
-      )
-
-      yield* syncStorage.insertAppliedMutation({ clientId: "client_1", mutationId: "write_1" })
-      yield* syncStorage.insertAppliedMutation({ clientId: "client_1", mutationId: "write_2" })
-
-      const messages = yield* firstMessages(
-        { ...emptyRequest, unsettledMutationIds: ["write_1", "write_2", "write_3"] },
-        1,
-      )
-
-      expect(messages).toMatchObject([
-        {
-          mutations: [
-            { mutationId: "write_1", changedViewAudiences: [{ viewName: "Notes", audienceKey: "Organization:org_1" }] },
-            { mutationId: "write_2", changedViewAudiences: [] },
-          ],
-        },
-      ])
-    }),
-  )
-
   it.effect("a storage error ends the stream instead of failing it", () =>
     Effect.gen(function* () {
       yield* reset
@@ -335,7 +284,7 @@ layer(TestLayer)("SyncServer.getSyncStream", (it) => {
 
       const failingStorage = SyncStorage.of({
         ...syncStorage,
-        getAppliedMutationSequence: () => Effect.fail(new SyncStorageError()),
+        getLatestVersion: () => Effect.fail(new SyncStorageError()),
       })
 
       const streamExit = yield* syncStreamOnStorage(failingStorage, emptyRequest).pipe(
@@ -459,7 +408,6 @@ layer(TestLayer)("SyncServer.getSyncStream", (it) => {
       const recordNoteChange = (noteId: string) =>
         syncStorage.appendChanges({
           changes: [{ view: { name: "Notes" }, audience: { key: "Organization:org_1" }, ids: [noteId] }],
-          clientMutation: Option.none(),
         })
 
       const takeChangedIdsUntil = (

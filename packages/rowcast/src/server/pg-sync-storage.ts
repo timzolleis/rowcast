@@ -2,7 +2,7 @@ import { Array, Data, DateTime, Effect, Layer, Option, Order, Schema } from "eff
 import { Migrator, SqlClient, SqlSchema } from "effect/sql"
 import type { SqlError } from "effect/sql"
 import { SyncStorage, SyncStorageError } from "./sync-storage.ts"
-import { clientSyncKey, SyncReactivity, viewAudienceSyncKey } from "./sync-reactivity.ts"
+import { SyncReactivity, viewAudienceSyncKey } from "./sync-reactivity.ts"
 import type { ViewChange } from "./sync-storage.ts"
 import { syncTablePlacement } from "./sync-table-placement.ts"
 import type { SyncTablePlacement, SyncTablePlacementOptions } from "./sync-table-placement.ts"
@@ -10,21 +10,10 @@ import { SyncVersion } from "../sync-version.ts"
 
 type ViewAudienceKey = { readonly viewName: string; readonly audienceKey: string }
 
-type MutationRowRecord = {
-  readonly client_id: string
-  readonly mutation_id: string
-  readonly view_name: string
-  readonly audience_key: string
-  readonly row_id: string
-  readonly recorded_at: Date
-}
-
 type PendingChangeRecord = {
   readonly view_name: string
   readonly audience_key: string
   readonly row_id: string
-  readonly client_id: string | null
-  readonly mutation_id: string | null
 }
 
 export class SyncSchemaCreationRefused extends Data.TaggedError("SyncSchemaCreationRefused")<{
@@ -111,6 +100,13 @@ const migrations = (placement: SyncTablePlacement) => {
       yield* sql`alter sequence ${sql(tables.finishedWritesSequenceBeforeMutations)}
         rename to ${sql(localNames.appliedMutationsSequence)}`
     }),
+    "0003_drop_mutations": Effect.gen(function* () {
+      const sql = (yield* SqlClient.SqlClient).withoutTransforms()
+
+      yield* sql`drop table ${sql(tables.mutationRows)}`
+      yield* sql`drop table ${sql(tables.appliedMutations)}`
+      yield* sql`alter table ${sql(tables.pendingChanges)} drop column client_id, drop column mutation_id`
+    }),
   })
 }
 
@@ -163,8 +159,6 @@ const makeStorage = (placement: SyncTablePlacement) =>
     const pendingChangesTable = sql(tables.pendingChanges)
     const versionCountersTable = sql(tables.versionCounters)
     const rowVersionsTable = sql(tables.rowVersions)
-    const mutationRowsTable = sql(tables.mutationRows)
-    const appliedMutationsTable = sql(tables.appliedMutations)
 
     const raiseLatestVersion = SqlSchema.findOne({
       Request: Schema.Struct({ ...ViewAudienceKeyRecord.fields, rowCount: Schema.Number }),
@@ -186,6 +180,15 @@ const makeStorage = (placement: SyncTablePlacement) =>
         where view_name = ${viewAudienceKey.viewName} and audience_key = ${viewAudienceKey.audienceKey}`,
     })
 
+    const findLatestVersions = SqlSchema.findAll({
+      Request: Schema.Struct({ viewName: Schema.String, audienceKeys: Schema.NonEmptyArray(Schema.String) }),
+      Result: Schema.Struct({ ...ViewAudienceKeyRecord.fields, version: SyncVersionFromText }),
+      execute: (input) => sql`
+        select view_name as "viewName", audience_key as "audienceKey", latest_version::text as "version"
+        from ${versionCountersTable}
+        where view_name = ${input.viewName} and audience_key in ${sql.in(input.audienceKeys)}`,
+    })
+
     const findRowVersionsAfter = SqlSchema.findAll({
       Request: Schema.Struct({ ...ViewAudienceKeyRecord.fields, cursor: SyncVersion, limit: Schema.Number }),
       Result: Schema.Struct({ rowId: Schema.String, version: SyncVersionFromText }),
@@ -196,23 +199,6 @@ const makeStorage = (placement: SyncTablePlacement) =>
           and version > ${input.cursor}
         order by ${rowVersionsTable}.version asc
         limit ${input.limit}`,
-    })
-
-    const findAppliedMutationsAfter = SqlSchema.findAll({
-      Request: Schema.Struct({ clientId: Schema.String, sequence: Schema.Number }),
-      Result: Schema.Struct({ mutationId: Schema.String, sequence: Schema.NumberFromString }),
-      execute: (input) => sql`
-        select mutation_id as "mutationId", sequence::text as "sequence" from ${appliedMutationsTable}
-        where client_id = ${input.clientId} and sequence > ${input.sequence}
-        order by ${appliedMutationsTable}.sequence`,
-    })
-
-    const findNewestAppliedMutationSequence = SqlSchema.findOne({
-      Request: Schema.String,
-      Result: Schema.Struct({ sequence: Schema.NumberFromString }),
-      execute: (clientId) => sql`
-        select coalesce(max(sequence), 0)::text as "sequence" from ${appliedMutationsTable}
-        where client_id = ${clientId}`,
     })
 
     const viewAudienceKeyFromViewAudience = (viewAudience: {
@@ -226,14 +212,10 @@ const makeStorage = (placement: SyncTablePlacement) =>
           Effect.gen(function* () {
             yield* raiseLatestVersion({ ...viewAudienceKey, rowCount: 0 })
 
-            const pendingChanges = yield* sql<{
-              readonly rowId: string
-              readonly clientId: string | null
-              readonly mutationId: string | null
-            }>`
+            const pendingChanges = yield* sql<{ readonly rowId: string }>`
               delete from ${pendingChangesTable}
               where view_name = ${viewAudienceKey.viewName} and audience_key = ${viewAudienceKey.audienceKey}
-              returning row_id as "rowId", client_id as "clientId", mutation_id as "mutationId"`
+              returning row_id as "rowId"`
 
             const rowIds = Array.dedupe(pendingChanges.map(({ rowId }) => rowId))
 
@@ -255,25 +237,6 @@ const makeStorage = (placement: SyncTablePlacement) =>
               on conflict (view_name, audience_key, row_id)
               do update set version = excluded.version, changed_at = excluded.changed_at`
 
-            const mutationRows: ReadonlyArray<MutationRowRecord> = Array.getSomes(
-              pendingChanges.map(({ rowId, clientId, mutationId }) =>
-                clientId === null || mutationId === null
-                  ? Option.none()
-                  : Option.some({
-                      client_id: clientId,
-                      mutation_id: mutationId,
-                      view_name: viewAudienceKey.viewName,
-                      audience_key: viewAudienceKey.audienceKey,
-                      row_id: rowId,
-                      recorded_at: changedAt,
-                    }),
-              ),
-            )
-
-            if (!Array.isReadonlyArrayNonEmpty(mutationRows)) return true
-
-            yield* sql`insert into ${mutationRowsTable} ${sql.insert(mutationRows)} on conflict do nothing`
-
             return true
           }),
         )
@@ -291,59 +254,16 @@ const makeStorage = (placement: SyncTablePlacement) =>
         ),
       )
 
-    const pendingChangeRecords = (input: {
-      readonly change: ViewChange
-      readonly clientId: string | null
-      readonly mutationId: string | null
-    }) =>
-      Array.dedupe(input.change.ids).map((rowId) => ({
-        view_name: input.change.view.name,
-        audience_key: input.change.audience.key,
+    const pendingChangeRecords = (change: ViewChange) =>
+      Array.dedupe(change.ids).map((rowId) => ({
+        view_name: change.view.name,
+        audience_key: change.audience.key,
         row_id: rowId,
-        client_id: input.clientId,
-        mutation_id: input.mutationId,
       }))
 
-    const appliedMutationsWithIds = (input: {
-      readonly clientId: string
-      readonly mutationIds: ReadonlyArray<string>
-    }) =>
-      Effect.gen(function* () {
-        const { clientId, mutationIds } = input
-
-        if (!Array.isReadonlyArrayNonEmpty(mutationIds)) return []
-
-        const appliedMutations = yield* sql<{ readonly mutationId: string }>`
-          select mutation_id as "mutationId" from ${appliedMutationsTable}
-          where client_id = ${clientId} and mutation_id in ${sql.in(mutationIds)}
-          order by sequence`
-
-        const changedViewAudiences = yield* sql<ViewAudienceKey & { readonly mutationId: string }>`
-          select mutation_id as "mutationId", view_name as "viewName", audience_key as "audienceKey"
-          from ${mutationRowsTable}
-          where client_id = ${clientId} and mutation_id in ${sql.in(mutationIds)}
-          union
-          select mutation_id as "mutationId", view_name as "viewName", audience_key as "audienceKey"
-          from ${pendingChangesTable}
-          where client_id = ${clientId} and mutation_id in ${sql.in(mutationIds)}
-          order by "viewName", "audienceKey"`
-
-        return appliedMutations.map(({ mutationId }) => ({
-          mutationId,
-          changedViewAudiences: changedViewAudiences
-            .filter((changedViewAudience) => changedViewAudience.mutationId === mutationId)
-            .map(({ viewName, audienceKey }) => ({ viewName, audienceKey })),
-        }))
-      }).pipe(SyncStorageError.refail)
-
     return SyncStorage.of({
-      appendChanges: Effect.fn("PgSyncStorage.appendChanges")(function* ({ changes, clientMutation }) {
-        const clientId = Option.getOrNull(Option.map(clientMutation, (mutation) => mutation.clientId))
-        const mutationId = Option.getOrNull(Option.map(clientMutation, (mutation) => mutation.mutationId))
-
-        const records: ReadonlyArray<PendingChangeRecord> = changes.flatMap((change) =>
-          pendingChangeRecords({ change, clientId, mutationId }),
-        )
+      appendChanges: Effect.fn("PgSyncStorage.appendChanges")(function* ({ changes }) {
+        const records: ReadonlyArray<PendingChangeRecord> = changes.flatMap((change) => pendingChangeRecords(change))
 
         if (!Array.isReadonlyArrayNonEmpty(records)) return
 
@@ -384,6 +304,17 @@ const makeStorage = (placement: SyncTablePlacement) =>
           onSome: ({ latestVersion }) => latestVersion,
         })
       }),
+      listLatestVersions: Effect.fn("PgSyncStorage.listLatestVersions")(function* ({ viewName, audienceKeys }) {
+        if (!Array.isReadonlyArrayNonEmpty(audienceKeys)) return []
+
+        const leftoverKeys = yield* sql<ViewAudienceKey>`
+          select distinct view_name as "viewName", audience_key as "audienceKey" from ${pendingChangesTable}
+          where view_name = ${viewName} and audience_key in ${sql.in(audienceKeys)}`.pipe(SyncStorageError.refail)
+
+        yield* Effect.forEach(leftoverKeys, numberChanges, { discard: true })
+
+        return yield* findLatestVersions({ viewName, audienceKeys }).pipe(SyncStorageError.refail)
+      }),
       getPurgedVersion: Effect.fn("PgSyncStorage.getPurgedVersion")(function* (viewAudience) {
         const versionCounter = yield* findVersionCounter(viewAudienceKeyFromViewAudience(viewAudience)).pipe(
           SyncStorageError.refail,
@@ -393,60 +324,6 @@ const makeStorage = (placement: SyncTablePlacement) =>
           onNone: () => SyncVersion.make(0),
           onSome: ({ purgedVersion }) => purgedVersion,
         })
-      }),
-      listSettledMutationIds: Effect.fn("PgSyncStorage.listSettledMutationIds")(function* (input) {
-        const settledMutations = yield* sql<{ readonly mutationId: string }>`
-          select mutation_rows.mutation_id as "mutationId"
-          from ${mutationRowsTable} mutation_rows
-          join ${rowVersionsTable} row_versions
-            on row_versions.view_name = mutation_rows.view_name
-            and row_versions.audience_key = mutation_rows.audience_key
-            and row_versions.row_id = mutation_rows.row_id
-          where mutation_rows.view_name = ${input.view.name}
-            and mutation_rows.audience_key = ${input.audience.key}
-            and mutation_rows.client_id = ${input.clientId}
-          group by mutation_rows.mutation_id
-          having max(row_versions.version) > ${input.cursor} and max(row_versions.version) <= ${input.frameCursor}
-          order by mutation_rows.mutation_id`.pipe(SyncStorageError.refail)
-
-        return settledMutations.map(({ mutationId }) => mutationId)
-      }),
-      insertAppliedMutation: Effect.fn("PgSyncStorage.insertAppliedMutation")(function* (clientMutation) {
-        const appliedAt = DateTime.toDateUtc(yield* DateTime.now)
-
-        yield* sql
-          .withTransaction(
-            Effect.andThen(
-              sql`select pg_advisory_xact_lock(hashtext(${clientMutation.clientId}))`,
-              sql`
-                insert into ${appliedMutationsTable} (client_id, mutation_id, applied_at)
-                values (${clientMutation.clientId}, ${clientMutation.mutationId}, ${appliedAt})
-                on conflict do nothing`,
-            ),
-          )
-          .pipe(SyncStorageError.refail)
-
-        yield* sql.afterCommit(syncReactivity.invalidate([clientSyncKey(clientMutation.clientId)]))
-      }),
-      listAppliedMutations: Effect.fn("PgSyncStorage.listAppliedMutations")(appliedMutationsWithIds),
-      getAppliedMutationSequence: Effect.fn("PgSyncStorage.getAppliedMutationSequence")(function* (clientId) {
-        const newest = yield* findNewestAppliedMutationSequence(clientId).pipe(SyncStorageError.refail)
-
-        return newest.sequence
-      }),
-      listAppliedMutationsAfter: Effect.fn("PgSyncStorage.listAppliedMutationsAfter")(function* ({
-        clientId,
-        sequence,
-      }) {
-        const newlyFinished = yield* findAppliedMutationsAfter({ clientId, sequence }).pipe(SyncStorageError.refail)
-
-        return {
-          appliedMutations: yield* appliedMutationsWithIds({
-            clientId,
-            mutationIds: newlyFinished.map(({ mutationId }) => mutationId),
-          }),
-          sequence: newlyFinished.at(-1)?.sequence ?? sequence,
-        }
       }),
       deleteRecordsOlderThan: Effect.fn("PgSyncStorage.deleteRecordsOlderThan")(function* (retention) {
         const oldestKept = DateTime.toDateUtc(DateTime.subtractDuration(yield* DateTime.now, retention))
@@ -464,9 +341,6 @@ const makeStorage = (placement: SyncTablePlacement) =>
           from newest_deleted
           where counters.view_name = newest_deleted.view_name
             and counters.audience_key = newest_deleted.audience_key`.pipe(SyncStorageError.refail)
-
-        yield* sql`delete from ${mutationRowsTable} where recorded_at < ${oldestKept}`.pipe(SyncStorageError.refail)
-        yield* sql`delete from ${appliedMutationsTable} where applied_at < ${oldestKept}`.pipe(SyncStorageError.refail)
       }),
     })
   })

@@ -117,18 +117,6 @@ it.effect("a deleted view and audience leaves no rows behind", () =>
   ),
 )
 
-it.effect("the first claimed client id stays, whoever claims next", () =>
-  Effect.gen(function* () {
-    const claim = (candidateClientId: string) =>
-      inDatabase(
-        "client-id",
-        Effect.flatMap(Effect.service(SyncRowStore), (store) => store.claimClientId(candidateClientId)),
-      )
-
-    expect([yield* claim("client_1"), yield* claim("client_2")]).toEqual(["client_1", "client_1"])
-  }),
-)
-
 it.effect("rows are loaded by id, without the ones that are not stored", () =>
   inDatabase(
     "rows-with-ids",
@@ -177,33 +165,16 @@ const createLegacyDatabase = (databaseName: string) =>
     })
   })
 
-it.effect("a database written by the first store shape is upgraded: its rows and its client id stay", () =>
+it.effect("a database written by the first store shape is upgraded: its rows stay", () =>
   Effect.gen(function* () {
     yield* createLegacyDatabase("legacy")
 
     yield* inDatabase(
       "legacy",
       Effect.gen(function* () {
-        const syncRowStore = yield* SyncRowStore
-
         expect(yield* storedTitles).toEqual([{ ...notesInOrganizationOne, cursor: 3, ids: ["note_1"] }])
-        expect(yield* syncRowStore.claimClientId("client_new")).toBe("client_legacy")
       }),
     )
-  }),
-)
-
-it.effect("two tabs that claim a client id at once agree on one", () =>
-  Effect.gen(function* () {
-    const claim = (candidateClientId: string) =>
-      inDatabase(
-        "client-id-at-once",
-        Effect.flatMap(Effect.service(SyncRowStore), (store) => store.claimClientId(candidateClientId)),
-      )
-
-    const claimedClientIds = yield* Effect.all([claim("client_1"), claim("client_2")], { concurrency: "unbounded" })
-
-    expect(new Set(claimedClientIds).size).toBe(1)
   }),
 )
 

@@ -79,7 +79,6 @@ const notesFrame = (frame: {
     resets: frame.resets,
     changed: frame.notes.map((note) => ({ id: note.noteId, row: note })),
     removedIds: [],
-    settledMutationIds: [],
   })
 
 const getNotesTitled = (...expectedTitles: ReadonlyArray<string>) =>
@@ -141,7 +140,6 @@ it.live("a synced query stops watching its audience once it has been unused for 
     const StubSyncClientLayer = Layer.succeed(
       AppSyncClient,
       AppSyncClient.of({
-        clientId: "client_1",
         watch: () =>
           Stream.concat(Stream.make([]), Stream.never).pipe(Stream.ensuring(Deferred.succeed(watchEnded, undefined))),
         watchChanges: () => Stream.never,

@@ -56,7 +56,6 @@ const notesFrame = (frame: {
     resets: frame.resets,
     changed: frame.notes.map((note) => ({ id: note.noteId, row: note })),
     removedIds: frame.removedIds,
-    settledMutationIds: [],
   })
 
 const notesIn = (collectionRows: ReadonlyArray<typeof Note.Type>) =>
@@ -165,7 +164,6 @@ it("cleaning up the collection ends its watch", async () => {
     Layer.succeed(
       AppSyncClient,
       AppSyncClient.of({
-        clientId: "client_1",
         watch: () => Stream.never,
         watchChanges: () =>
           Stream.concat(

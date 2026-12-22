@@ -1,16 +1,17 @@
 import { PgliteClient } from "@effect/sql-pglite"
 import { expect, it, layer } from "@effect/vitest"
-import { Effect, Layer, Option, Schema } from "effect"
+import { Effect, Layer, Schema, Stream } from "effect"
 import { SqlClient } from "effect/sql"
-import { CurrentMutation } from "../src/current-mutation.ts"
 import { PgSyncStorage } from "../src/server/pg-sync-storage.ts"
 import { SyncStorage, SyncStorageError } from "../src/server/sync-storage.ts"
 import { SyncReactivity } from "../src/server/sync-reactivity.ts"
+import { LatestVersions } from "../src/sync-message.ts"
 import { SyncVersion } from "../src/sync-version.ts"
 import {
   AppStore,
   AppSyncServer,
   AppSyncServerLayer,
+  CurrentUser,
   MemberAddedEvent,
   Notes,
   NoteWrittenEvent,
@@ -18,6 +19,8 @@ import {
 } from "./fixtures/notes-app.ts"
 
 const organizationOne = OrganizationAudience.make({ organizationId: "org_1" })
+
+const currentUser = CurrentUser.of({ userId: "user_1", organizationIds: ["org_1"], readableBatchIds: [] })
 
 const TestLayer = AppSyncServerLayer.pipe(
   Layer.provideMerge(PgSyncStorage.layer),
@@ -27,8 +30,7 @@ const TestLayer = AppSyncServerLayer.pipe(
 const reset = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
 
-  yield* sql`truncate rowcast.pending_changes, rowcast.version_counters, rowcast.row_versions, rowcast.mutation_rows,
-    rowcast.applied_mutations`.pipe(Effect.orDie)
+  yield* sql`truncate rowcast.pending_changes, rowcast.version_counters, rowcast.row_versions`.pipe(Effect.orDie)
 })
 
 const listNoteVersions = Effect.gen(function* () {
@@ -82,26 +84,28 @@ layer(TestLayer)("SyncServer publishing", (it) => {
     }),
   )
 
-  it.effect("a change published during a client's write is confirmed to that client", () =>
+  it.effect("a request for a view's latest versions is answered once, for the audiences the user holds", () =>
     Effect.gen(function* () {
       yield* reset
 
-      const syncStorage = yield* SyncStorage
       const syncServer = yield* AppSyncServer
 
-      yield* syncServer
-        .handleEvent(NoteWrittenEvent.make({ organizationId: "org_1", noteId: "note_7" }))
-        .pipe(Effect.provideService(CurrentMutation, Option.some({ clientId: "client_1", mutationId: "write_1" })))
+      const requestLatestVersions = (viewName: string) =>
+        syncServer
+          .getSyncStream({ latestVersionsOf: viewName, cursors: [], watchedAudienceKeys: [] })
+          .pipe(Effect.flatMap(Stream.runCollect), Effect.provideService(CurrentUser, currentUser))
 
-      const settledMutationIds = yield* syncStorage.listSettledMutationIds({
-        view: Notes,
-        audience: organizationOne,
-        clientId: "client_1",
-        cursor: SyncVersion.make(0),
-        frameCursor: SyncVersion.make(1),
-      })
+      yield* syncServer.publishViewChanges([
+        Notes.changed({ audience: organizationOne, ids: ["note_1", "note_2"] }),
+        Notes.changed({ audience: OrganizationAudience.make({ organizationId: "org_2" }), ids: ["note_3"] }),
+      ])
 
-      expect(settledMutationIds).toEqual(["write_1"])
+      expect(yield* requestLatestVersions("Notes")).toEqual([
+        LatestVersions.make({
+          versions: [{ viewName: "Notes", audienceKey: "Organization:org_1", version: SyncVersion.make(2) }],
+        }),
+      ])
+      expect(yield* requestLatestVersions("Unknown")).toEqual([LatestVersions.make({ versions: [] })])
     }),
   )
 
