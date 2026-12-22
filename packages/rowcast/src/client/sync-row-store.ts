@@ -22,7 +22,6 @@ export class SyncRowStore extends Context.Service<
   SyncRowStore,
   {
     readonly isSharedBetweenTabs: boolean
-    claimClientId(candidateClientId: string): Effect.Effect<string>
     readonly loadViewAudiences: Effect.Effect<ReadonlyArray<StoredViewAudience>>
     loadRows(input: {
       readonly viewName: string
@@ -36,7 +35,6 @@ export class SyncRowStore extends Context.Service<
   static readonly layerMemory = Layer.effect(
     SyncRowStore,
     Effect.gen(function* () {
-      const clientIdRef = yield* Ref.make(Option.none<string>())
       const viewAudiencesRef = yield* Ref.make<ReadonlyArray<StoredViewAudience>>([])
 
       const isSameViewAudience =
@@ -45,12 +43,6 @@ export class SyncRowStore extends Context.Service<
 
       return SyncRowStore.of({
         isSharedBetweenTabs: false,
-        claimClientId: (candidateClientId) =>
-          Ref.modify(clientIdRef, (storedClientId) => {
-            const clientId = Option.getOrElse(storedClientId, () => candidateClientId)
-
-            return [clientId, Option.some(clientId)]
-          }),
         loadRows: (input) =>
           Effect.map(Ref.get(viewAudiencesRef), (viewAudiences) =>
             (viewAudiences.find(isSameViewAudience(input))?.syncedRows ?? []).filter(({ id }) =>

@@ -56,7 +56,6 @@ const notesFrame = (frame: {
     resets: frame.resets,
     changed: frame.notes.map((note) => ({ id: note.noteId, row: note })),
     removedIds: frame.removedIds,
-    settledMutationIds: [],
   })
 
 const firstLoad = notesFrame({
@@ -279,7 +278,7 @@ it("a ManagedRuntime on the same memo map shares the client with the atoms", asy
 
   const atomContext = await Effect.runPromise(AtomRegistry.getResult(registry, runtime))
 
-  expect(Context.get(atomContext, AppSyncClient).clientId).toBe(managedClient.clientId)
+  expect(Context.get(atomContext, AppSyncClient)).toBe(managedClient)
 
   const renamed = managedRuntime.runPromise(
     managedClient.action(Notes, {
@@ -325,7 +324,6 @@ it("a family atom's watch ends once it has had no reader for the registry's idle
     Layer.succeed(
       AppSyncClient,
       AppSyncClient.of({
-        clientId: "client_1",
         watch: () =>
           Stream.concat(
             Stream.make([]),

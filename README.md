@@ -178,9 +178,7 @@ const AppSyncServerLayer = AppSyncServer.layer.pipe(
 Effect RPC:
 
 ```ts
-const AppRpcs = RpcGroup.make(RenameNote, DeleteNote, AppSync.rpc)
-  .middleware(SessionMiddleware)
-  .middleware(MutationMiddleware.Rpc)
+const AppRpcs = RpcGroup.make(RenameNote, DeleteNote, AppSync.rpc).middleware(SessionMiddleware)
 
 const AppRpcsLayer = AppRpcs.toLayer(
   Effect.gen(function* () {
@@ -192,7 +190,7 @@ const AppRpcsLayer = AppRpcs.toLayer(
       AppSync: (request) => Stream.unwrap(syncServer.getSyncStream(request)),
     }
   }),
-).pipe(Layer.provide(MutationMiddleware.layerRpc))
+)
 ```
 
 HttpApi with SSE:
@@ -202,16 +200,11 @@ const NotesGroup = HttpApiGroup.make("notes")
   .add(RenameNote)
   .add(AppSync.endpoint("/sync"))
   .middleware(SessionMiddleware)
-  .middleware(MutationMiddleware.HttpApi)
 
 handlers.handle("AppSync", ({ payload }) => syncServer.getSyncStream(payload))
-
-const NotesGroupLayer = handlers.pipe(Layer.provide(MutationMiddleware.layerHttpApi))
 ```
 
-`MutationMiddleware` ties each mutation to the client that sent it, so that client's optimistic rows settle. Like every Effect middleware it is a definition you add to the group and a layer you provide.
-
-A mutation here is one write a client sends, with an id (`x-rowcast-client-id`, `x-rowcast-mutation-id`). The middleware puts it in `CurrentMutation` for the handler, and changes published inside it are tied to it. It is not Effect's `Reactivity.mutation`, which invalidates query keys in one process after an effect runs.
+Your own RPCs and endpoints need nothing from rowcast: they write and publish as in step 9.
 
 | Helper                             | Is                       | Use                      |
 | ---------------------------------- | ------------------------ | ------------------------ |
@@ -221,8 +214,6 @@ A mutation here is one write a client sends, with an id (`x-rowcast-client-id`, 
 An `HttpApi` middleware applies to the endpoints added before it, so add it after the last `.add`.
 
 The SSE endpoint writes a keep-alive comment every 15 seconds, so proxies keep an idle stream open. `AppSync.endpoint("/sync", { keepAlive: "30 seconds" })` changes it.
-
-`MutationMiddleware` fails a mutation with `SyncStorageError` when it cannot record that the mutation was applied. The write itself is already committed then, so do not send it again unless it is safe to repeat; it is in each RPC's and endpoint's errors.
 
 ### 9. Tell sync about your writes
 
@@ -239,7 +230,7 @@ It uses your `SqlClient`, so it joins your transactions. `SyncReactivity` tells 
 - To migrate in a deploy step with an owner role: `PgSyncStorage.layerMigrations(options)` there, `PgSyncStorage.layerStorage(options)` in the server.
 - Creating the schema needs the `CREATE` right on the database. A role without it can use a schema it owns: `layerOptions({ schema: "orders", prefix: "sync" })`. rowcast only runs `create schema` when the schema is missing, since Postgres checks that right even for `create schema if not exists`.
 - It ignores your `SqlClient`'s name transforms.
-- A database error fails with `SyncStorageError`. In `handleEvent` and `publishViewChanges` it fails your transaction, so you can retry it. Its `cause` holds the database error on the server; it is not sent to clients.
+- A database error fails with `SyncStorageError`. In `handleEvent` and `publishViewChanges` it fails your transaction, so you can retry it; declare it on your RPC or endpoint, or turn it into a defect with `Effect.orDie`. Its `cause` holds the database error on the server; it is not sent to clients.
 
 With several server processes, invalidate across them through Postgres `LISTEN`/`NOTIFY` instead:
 
@@ -338,27 +329,15 @@ export class AppSyncClient extends SyncClient.Service<AppSyncClient>()("AppSyncC
 const AppSyncClientLayer = AppSyncClient.layerRpc(AppRpcs)
 ```
 
-`layerRpc` needs the RPC protocol you already provide to your own RPC client. It does not compile unless the group contains `AppSync.rpc` and every RPC in it has `MutationMiddleware.Rpc`.
-
-Your own RPC client, the one your actions send with, needs the client half of that middleware. Effect refuses to build it without:
-
-```ts
-const AppRpcClientLayer = Layer.effect(AppRpcClient, RpcClient.make(AppRpcs)).pipe(
-  Layer.provide(MutationMiddleware.layerRpcClient),
-)
-```
+`layerRpc` needs the RPC protocol you already provide to your own RPC client. It does not compile unless the group contains `AppSync.rpc`.
 
 With an `HttpApi` instead:
 
 ```ts
 const AppSyncClientLayer = AppSyncClient.layerHttpApi(AppApi)
-
-const AppApiClientLayer = Layer.effect(AppApiClient, HttpApiClient.make(AppApi)).pipe(
-  Layer.provide(MutationMiddleware.layerHttpApiClient),
-)
 ```
 
-It needs your `HttpClient`, and does not compile unless a group contains `AppSync.endpoint` and every endpoint has `MutationMiddleware.HttpApi`.
+It needs your `HttpClient`, and does not compile unless a group contains `AppSync.endpoint`.
 
 - `layer(openStream)` takes any function from a request to a stream of messages, for another transport or for tests.
 
@@ -370,7 +349,7 @@ import { layerIndexedDbSyncRowStore } from "@rowcast/core/indexed-db"
 const SyncRowStoreLayer = layerIndexedDbSyncRowStore("app-sync")
 ```
 
-The IndexedDB store has its own entry, `@rowcast/core/indexed-db`, and is built on the IndexedDB modules of `@effect/platform-browser`: install that package in the browser app. A server needs neither. A database written by an earlier version of the store is upgraded when it opens: its rows, cursors and client id stay.
+The IndexedDB store has its own entry, `@rowcast/core/indexed-db`, and is built on the IndexedDB modules of `@effect/platform-browser`: install that package in the browser app. A server needs neither. A database written by an earlier version of the store is upgraded when it opens: its rows and cursors stay.
 
 `SyncRowStore.layerMemory` keeps them for the life of the page. `SyncRowStore` is a port: implement it for another store.
 
@@ -381,7 +360,7 @@ const SyncLeaderLayer = SyncLeader.layerBrowser("app-sync")
 ```
 
 - One tab holds the stream and writes the store. The other tabs read the changed rows from the store when it tells them.
-- What the other tabs watch, and the writes they wait on, go through the one stream. When the tab that holds it closes, another tab takes over.
+- What the other tabs watch goes through the one stream, and so do the rows their writes wait on. When the tab that holds it closes, another tab takes over.
 - It needs a store all tabs share, so use it with the IndexedDB store and the same name; with the memory store the client refuses to start. A store of your own must have committed a change, visible to other tabs, before `saveRowsChange` returns.
 - A tab whose page is frozen (`freeze`) or left for the back/forward cache (`pagehide`) gives up the stream in that event, so another tab takes it. After `resume` or `pageshow` it takes part again. Where there is no `document` (Node, a worker), this does nothing.
 - Where the browser has no Web Locks, every tab opens its own stream.
@@ -408,7 +387,9 @@ const renameNote = syncClient.action(Notes, {
 })
 ```
 
-Each action is a mutation with its own id. The optimistic row stays until the stream says that mutation is applied and settled, or `send` fails or is interrupted.
+`send` is any effect that writes: an RPC, an endpoint, several calls in a row. It must finish after the server has committed.
+
+The optimistic row stays until the server's row has arrived, or `send` fails or is interrupted. Once `send` succeeds, the client asks the sync RPC or endpoint which version the view is at now, and drops the optimistic row when the stream has reached it. That is one small request per action, sent in the background; if it fails, the client asks again.
 
 Each call runs in a span, `SyncClient.action`, with `send` inside it. Effect's RPC and HTTP clients send the trace to the server, so one trace runs from the optimistic row to the server's write. The IndexedDB store's reads and writes have spans too (`IndexedDbSyncRowStore.*`).
 
@@ -512,7 +493,7 @@ Not built: plain React.
 - A stream holds at most 16 frames its client has not read, each at most `pageSize` rows (500 by default); then it stops reading until the client catches up.
 - Changes that arrive while a stream reads cause one more read, however many there were.
 - A database error ends the stream, logged as a warning; the client reconnects.
-- A mutation carries an id from the client; the stream settles it in the same frame as its rows.
+- After a write, the client asks for the latest version of the view it wrote to. That version covers the write, so once the stream has reached it the optimistic row can go. The server does not need to know which client wrote what.
 - Watching a new audience restarts the stream: at once for the first, batched for the next ones.
 
 ## Status
@@ -522,23 +503,23 @@ Built and tested (`packages/rowcast/src`):
 - `Audience.Service`, with `make` and `toLayer` (steps 2 and 5). A key with a number and a `DateTimeUtc` field round-trips through its key text; a key field named `key` or `audienceName` fails to compile and throws at definition.
 - `SyncedView.make`, with `toLayer`, `changedOn` and `changed` (steps 3 and 6).
 - `Rowcast.make(...).add(...)` (step 4).
-- `SyncServer.Service` (step 7), built once: its layer resolves the views and audiences, and handlers take it at build. `handleEvent` records the changes a view routes from an event and nothing for an event no view routes; `publishViewChanges` records changes without an event; a change published during a client's mutation settles it; a change published in a transaction that rolls back is not recorded; a storage error fails both with `SyncStorageError`.
-- `syncServer.getSyncStream(request)`: first load in pages, changes after a cursor, removed rows, settled mutations in the frame, watched audiences, refused and dropped audiences. A client that stops reading stops the reads once the buffer is full; a burst of changes during a read causes one more read and loses none; a storage error ends the stream.
-- `SyncStorage`, the storage port, and `PgSyncStorage`, its Postgres adapter: versions assigned after commit, settled mutations, leftovers, retention, versions and applied mutations from 10 up in number order. Migrations: they create the tables in the schema `rowcast` and nothing in `public`, a database from before the rename keeps its applied mutations, and one moved with the README's SQL keeps its rows; a schema, a prefix and a client with name transforms keep their own tables and columns, and two storages in two schemas of one database do not touch each other's rows. Against a real Postgres: a role that owns only its schema migrates into it with a prefix, and with the defaults fails with a message that names the missing `CREATE` right. A storage error fails publishing and a mutation's middleware with `SyncStorageError`.
+- `SyncServer.Service` (step 7), built once: its layer resolves the views and audiences, and handlers take it at build. `handleEvent` records the changes a view routes from an event and nothing for an event no view routes; `publishViewChanges` records changes without an event; a change published in a transaction that rolls back is not recorded; a storage error fails both with `SyncStorageError`.
+- `syncServer.getSyncStream(request)`: first load in pages, changes after a cursor, removed rows, watched audiences, refused and dropped audiences. A client that stops reading stops the reads once the buffer is full; a burst of changes during a read causes one more read and loses none; a storage error ends the stream. A request with `latestVersionsOf` is answered once, with the versions of that view for the audiences the user holds.
+- `SyncStorage`, the storage port, and `PgSyncStorage`, its Postgres adapter: versions assigned after commit, latest versions that cover a leftover change, leftovers, retention, versions from 10 up in number order. Migrations: they create the tables in the schema `rowcast` and nothing in `public`, a database from the first version keeps its versions and loses the tables that tracked mutations, and one moved with the README's SQL keeps its rows; a schema, a prefix and a client with name transforms keep their own tables and columns, and two storages in two schemas of one database do not touch each other's rows. Against a real Postgres: a role that owns only its schema migrates into it with a prefix, and with the defaults fails with a message that names the missing `CREATE` right. A storage error fails publishing with `SyncStorageError`.
 - `SyncMaintenance`: numbers leftover changes and deletes old records on a schedule, and keeps running after a failed run. A cursor older than the deleted versions, or newer than the server's newest version, gets a first load.
-- `SyncReactivity`, Effect's `Reactivity` under rowcast's own tag, which tells open streams to read again, with an in-memory layer for one server process. A stream registers one key per view and audience it reads, one for its client and one for every stream; an invalidation runs only the streams that registered its key.
+- `SyncReactivity`, Effect's `Reactivity` under rowcast's own tag, which tells open streams to read again, with an in-memory layer for one server process. A stream registers one key per view and audience it reads and one for every stream; an invalidation runs only the streams that registered its key.
 - `PgSyncReactivity.layer` (`@rowcast/core/sql-pg`): `SyncReactivity` across server processes through Postgres `LISTEN`/`NOTIFY`. Tested against a real Postgres with two `PgClient`s as two servers: an invalidation reaches the other server, through `invalidate`, `invalidateUnsafe` and `mutation`, but not a server with another placement, the invalidating server's own handler runs once, a key list above the 8000-byte payload limit arrives complete over several notifications, and after its `LISTEN` connection is terminated a server reconnects and invalidates every stream. Like the concurrency test, skipped unless `SYNC_TEST_POSTGRES_URL` is set.
-- `AppSync.rpc`, and `MutationMiddleware` for RPC on both sides, tested end to end in process: a mutation over RPC settles on the same client's stream, and a mutation that changes nothing is reported as applied.
-- `SyncClient.Service`, with `watch` and `action` (client steps 1 to 3), tested against the server over an in-process RPC client: rows follow writes, an optimistic row shows at once and gives way to the server's row, a failed send removes it, a write that changes nothing removes it, watching an on-demand audience loads it, a refused audience fails the watch, an action's span is the parent of its send and the server handles the write in the same trace, and a client starts and writes without `crypto.randomUUID` (a page served over plain HTTP): its ids come from `getRandomValues`.
-- `SyncRowStore`, the client's row store port, with a memory layer and an IndexedDB layer: a client that starts again shows the stored rows, keeps its client id and asks for changes after its cursor. The IndexedDB layer is tested against `fake-indexeddb`, and in Chromium by the browser examples.
+- `AppSync.rpc`, tested end to end in process: a write over RPC arrives on the stream, at the version the view then has.
+- `SyncClient.Service`, with `watch` and `action` (client steps 1 to 3), tested against the server over an in-process RPC client: rows follow writes, an optimistic row shows at once and gives way to the server's row, a failed send removes it, a write that changes nothing removes it, a stream that lags behind `send` never shows the old row in between, a write whose numbering failed still settles, a version request that fails is sent again, watching an on-demand audience loads it, a refused audience fails the watch, an action's span is the parent of its send and the server handles the write in the same trace, and a client starts and writes without `crypto.randomUUID` (a page served over plain HTTP): its ids come from `getRandomValues`.
+- `SyncRowStore`, the client's row store port, with a memory layer and an IndexedDB layer: a client that starts again shows the stored rows and asks for changes after its cursor. The IndexedDB layer is tested against `fake-indexeddb`, and in Chromium by the browser examples.
 - `SyncLeader.layerBrowser`: tabs share one stream through Web Locks, a `BroadcastChannel` and the shared store. Tested with two clients in one process, on Node's own Web Locks and `BroadcastChannel`, and in Chromium by the browser examples: one stream for two tabs, a watch and an action in the second tab, and takeover when the first tab closes. In Node, with page events dispatched by the test: the tab that holds the stream gives it up on `pagehide` and the other tab takes over, it leads again after `pageshow`, and a `freeze` releases the leader lock before the event's microtasks end, that is before the page freezes.
 - The whole path over real HTTP: `examples/notes` has a test with two clients against one server.
-- `AppSync.endpoint(path)`, a handler on `syncServer.getSyncStream`, `MutationMiddleware.HttpApi` on both sides and `SyncClient.layerHttpApi`, tested over real HTTP with SSE: an action shows its optimistic row, then the server's row, and a row with a `DateTimeUtc` field arrives as a `DateTime`. The endpoint's keep-alive is 15 seconds unless given.
+- `AppSync.endpoint(path)`, a handler on `syncServer.getSyncStream` and `SyncClient.layerHttpApi`, tested over real HTTP with SSE: an action shows its optimistic row, then the server's row, and a row with a `DateTimeUtc` field arrives as a `DateTime`. The endpoint's keep-alive is 15 seconds unless given.
 - `syncClient.watchChanges`, `@rowcast/core/tanstack-db` (`syncedCollectionOptions`, `syncedAction`) and `@rowcast/core/effect-ui` (`SyncedQuery.Service`), each tested in Node against a client fed with hand-made frames: first load, later changes, an optimistic row, a refused audience, and an on-demand watch that ends after the query's `idleTimeToLive`.
 - `@rowcast/core/atom` (`syncedAtomFamily`, `syncedActionAtom`), tested the same way with an `AtomRegistry` and no React: also a failed send, two overlapping actions that both complete, a write that outlives its last reader, a client that outlives its last atom, a `ManagedRuntime` sharing the client through one memo map, and an on-demand watch that ends after the registry's idle time.
 - Two browser examples on the terminal example's server, `examples/notes-tanstack-db` (React, TanStack DB) and `examples/notes-effect-ui`. Each has a Playwright check (`test:browser`, Chromium only, not part of `pnpm test`) with two tabs: a note added in one tab shows in the other, a rename too, a reload shows the rows from IndexedDB with the network blocked, one tab holds the stream, and the other takes over when it closes.
 - Reconnects: a stream that ends is opened again after 1 second; while it keeps ending within 10 seconds and without a message, the delay doubles up to 30 seconds.
-- Compile errors, each with a test: an RPC group or an `HttpApi` that lacks the sync stream, or has a write without `MutationMiddleware`, is refused by `layerRpc` and `layerHttpApi`.
+- Compile errors, each with a test: an RPC group or an `HttpApi` that lacks the sync stream is refused by `layerRpc` and `layerHttpApi`.
 
 Not built:
 

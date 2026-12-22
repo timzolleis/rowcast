@@ -1,8 +1,14 @@
 import { expect, it } from "@effect/vitest"
 import { HashMap, Option } from "effect"
-import { emptyClientState, viewAudiencePair, requestForState, stateAfterMessage } from "../src/client/client-state.ts"
+import {
+  emptyClientState,
+  viewAudiencePair,
+  requestForState,
+  stateAfterMessage,
+  stateAfterSend,
+} from "../src/client/client-state.ts"
 import type { ClientState, ClientView } from "../src/client/client-state.ts"
-import { RowsFrame, SyncedRow, MutationsApplied } from "../src/sync-message.ts"
+import { RowsFrame, SyncedRow, LatestVersions } from "../src/sync-message.ts"
 import { SyncVersion } from "../src/sync-version.ts"
 
 const views: ReadonlyArray<ClientView> = [
@@ -26,8 +32,7 @@ const movingDocumentState: ClientState = {
       mutationId: "write_1",
       viewName: "Documents",
       editRows: (audienceKey, rowPerId) => rowPerId,
-      touchedPairKeys: Option.none(),
-      confirmedPairKeys: [],
+      settlesAt: Option.none(),
     },
   ],
 }
@@ -38,43 +43,51 @@ const watchedBatchFrame = RowsFrame.make({
   resets: false,
   changed: [SyncedRow.make({ id: "document_1", row: { documentId: "document_1", text: "Moved" } })],
   removedIds: [],
-  settledMutationIds: ["write_1"],
 })
 
-const mutationAppliedInBothBatches = MutationsApplied.make({
-  mutations: [
-    { mutationId: "write_1", changedViewAudiences: [documentsInBatch("stored"), documentsInBatch("watched")] },
+const versionsAfterMove = LatestVersions.make({
+  versions: [
+    { ...documentsInBatch("stored"), version: SyncVersion.make(5) },
+    { ...documentsInBatch("watched"), version: SyncVersion.make(8) },
   ],
 })
 
-it("a write settles without a frame for a stored audience nobody watches", () => {
-  const finishedState = stateAfterMessage({ state: movingDocumentState, message: mutationAppliedInBothBatches, views })
-  const confirmedState = stateAfterMessage({ state: finishedState, message: watchedBatchFrame, views })
+const pendingMutationIds = (state: ClientState) => state.pendingMutations.map(({ mutationId }) => mutationId)
 
-  expect(finishedState.pendingMutations.map(({ mutationId }) => mutationId)).toEqual(["write_1"])
-  expect(confirmedState.pendingMutations).toEqual([])
+const sentState = (state: ClientState) =>
+  stateAfterSend({ state, mutationId: "write_1", latestVersions: versionsAfterMove, views })
+
+it("a write settles without a frame for a stored audience nobody watches", () => {
+  const settledState = stateAfterMessage({ state: sentState(movingDocumentState), message: watchedBatchFrame, views })
+
+  expect(pendingMutationIds(sentState(movingDocumentState))).toEqual(["write_1"])
+  expect(pendingMutationIds(settledState)).toEqual([])
 })
 
-it("a write waits for every audience it touched that is watched", () => {
+it("a write whose frame came before its versions settles as soon as they are known", () => {
+  const frameFirstState = stateAfterMessage({ state: movingDocumentState, message: watchedBatchFrame, views })
+
+  expect(pendingMutationIds(frameFirstState)).toEqual(["write_1"])
+  expect(pendingMutationIds(sentState(frameFirstState))).toEqual([])
+})
+
+it("a write waits for every audience of its view that is watched", () => {
   const bothWatchedState: ClientState = {
     ...movingDocumentState,
     watchedAudienceKeys: ["Batch:watched", "Batch:stored"],
   }
 
-  const finishedState = stateAfterMessage({ state: bothWatchedState, message: mutationAppliedInBothBatches, views })
-  const confirmedState = stateAfterMessage({ state: finishedState, message: watchedBatchFrame, views })
+  const watchedBatchState = stateAfterMessage({ state: sentState(bothWatchedState), message: watchedBatchFrame, views })
 
-  expect(confirmedState.pendingMutations.map(({ mutationId }) => mutationId)).toEqual(["write_1"])
+  expect(pendingMutationIds(watchedBatchState)).toEqual(["write_1"])
 })
 
 it("the request sends cursors only for audiences that are eager or watched", () => {
   const request = requestForState({
-    clientId: "client_1",
     state: movingDocumentState,
     watchedAudienceKeys: ["Batch:watched"],
     views,
   })
 
   expect(request.cursors).toEqual([{ ...documentsInBatch("watched"), cursor: 7 }])
-  expect(request.unsettledMutationIds).toEqual(["write_1"])
 })

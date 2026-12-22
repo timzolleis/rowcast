@@ -1,8 +1,7 @@
-import { Context, Effect, Layer } from "effect"
-import type { Stream } from "effect"
+import { Context, Effect, Layer, Stream } from "effect"
 import type { TaggedEvent } from "../audience.ts"
-import { CurrentMutation } from "../current-mutation.ts"
 import type { RegisteredView, RowcastOptions } from "../rowcast.ts"
+import { LatestVersions } from "../sync-message.ts"
 import type { SyncMessage, SyncRequest } from "../sync-message.ts"
 import type { ViewChange } from "../synced-view.ts"
 import { SyncReactivity } from "./sync-reactivity.ts"
@@ -42,9 +41,7 @@ const Service =
         const publishViewChanges = Effect.fn("SyncServer.publishViewChanges")(function* (
           changes: ReadonlyArray<ViewChange>,
         ) {
-          const clientMutation = yield* CurrentMutation
-
-          yield* syncStorage.appendChanges({ changes, clientMutation })
+          yield* syncStorage.appendChanges({ changes })
         })
 
         return serverService.of({
@@ -56,6 +53,29 @@ const Service =
             yield* publishViewChanges(changes)
           }),
           getSyncStream: Effect.fn("SyncServer.getSyncStream")(function* (request) {
+            const { latestVersionsOf } = request
+
+            if (latestVersionsOf !== undefined) {
+              const requestedReaders = yield* Effect.forEach(
+                resolvedViews.filter((resolvedView) => resolvedView.name === latestVersionsOf),
+                (resolvedView) => resolvedView.readers(request.watchedAudienceKeys),
+              )
+
+              const audienceKeys = requestedReaders.flatMap(({ readers }) =>
+                readers.map(({ audience }) => audience.key),
+              )
+
+              return syncStorage.listLatestVersions({ viewName: latestVersionsOf, audienceKeys }).pipe(
+                Effect.map((versions) => LatestVersions.make({ versions })),
+                Stream.fromEffect,
+                Stream.catchTag("SyncStorageError", (error) =>
+                  Stream.fromEffectDrain(
+                    Effect.logWarning("rowcast: reading the latest versions failed; the client asks again", error),
+                  ),
+                ),
+              )
+            }
+
             const viewReaders = yield* Effect.forEach(resolvedViews, (resolvedView) =>
               resolvedView.readers(request.watchedAudienceKeys),
             )

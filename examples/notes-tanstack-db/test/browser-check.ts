@@ -70,7 +70,9 @@ const check = async (point: string, runCheck: () => Promise<string>) => {
 }
 
 const isSyncStreamRequest = (request: Request) =>
-  new URL(request.url()).pathname.startsWith("/rpc") && (request.postData() ?? "").includes('"tag":"AppSync"')
+  new URL(request.url()).pathname.startsWith("/rpc") &&
+  (request.postData() ?? "").includes('"tag":"AppSync"') &&
+  !(request.postData() ?? "").includes('"latestVersionsOf"')
 
 const trackSyncStreams = (context: BrowserContext) => {
   const streamPagePerRequest = new Map<Request, Page>()

@@ -1,6 +1,6 @@
 import { PgClient } from "@effect/sql-pg"
 import { expect, layer } from "@effect/vitest"
-import { Array, Data, Effect, Fiber, Layer, Option, Redacted, Ref } from "effect"
+import { Array, Data, Effect, Fiber, Layer, Redacted, Ref } from "effect"
 import { SqlClient } from "effect/sql"
 import { Client } from "pg"
 import { describe } from "vitest"
@@ -69,7 +69,6 @@ const writeNote = (writeIndex: number) =>
 
           yield* syncStorage.appendChanges({
             changes: [{ ...notesForOrganizationOne, ids: [noteId] }],
-            clientMutation: Option.none(),
           })
 
           yield* sql`select pg_sleep(${((writeIndex * 13) % 25) / 1000})`

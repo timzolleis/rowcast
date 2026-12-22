@@ -5,7 +5,7 @@ import { HttpRouter } from "effect/http"
 import { RpcSerialization, RpcServer } from "effect/rpc"
 import { SqlClient } from "effect/sql"
 import { createServer } from "node:http"
-import { PgSyncStorage, RowSelection, SyncReactivity, SyncServer, MutationMiddleware } from "@rowcast/core"
+import { PgSyncStorage, RowSelection, SyncReactivity, SyncServer } from "@rowcast/core"
 import {
   AppRpcs,
   AppSync,
@@ -113,14 +113,7 @@ export const notesServerLayer = (port: number) =>
     disableListenLog: true,
   }).pipe(
     Layer.provide(AppRpcsLayer),
-    Layer.provide(
-      Layer.mergeAll(
-        AppSyncServer.layer,
-        SessionMiddlewareLayer,
-        MutationMiddleware.layerRpc,
-        RpcSerialization.layerNdjson,
-      ),
-    ),
+    Layer.provide(Layer.mergeAll(AppSyncServer.layer, SessionMiddlewareLayer, RpcSerialization.layerNdjson)),
     Layer.provide(Layer.mergeAll(NotesLayer, OrganizationAudienceLayer)),
     Layer.provide(PgSyncStorage.layer),
     Layer.provide(SyncReactivity.layerMemory),

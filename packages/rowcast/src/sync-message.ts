@@ -12,7 +12,6 @@ export const RowsFrame = Schema.TaggedStruct("RowsFrame", {
   resets: Schema.Boolean,
   changed: Schema.Array(SyncedRow),
   removedIds: Schema.Array(Schema.String),
-  settledMutationIds: Schema.Array(Schema.String),
 })
 
 export const AudienceRefused = Schema.TaggedStruct("AudienceRefused", { audienceKey: Schema.String })
@@ -22,26 +21,23 @@ export const AudienceDropped = Schema.TaggedStruct("AudienceDropped", {
   audienceKey: Schema.String,
 })
 
-export const MutationsApplied = Schema.TaggedStruct("MutationsApplied", {
-  mutations: Schema.Array(
-    Schema.Struct({
-      mutationId: Schema.String,
-      changedViewAudiences: Schema.Array(Schema.Struct({ viewName: Schema.String, audienceKey: Schema.String })),
-    }),
-  ),
+export const LatestVersions = Schema.TaggedStruct("LatestVersions", {
+  versions: Schema.Array(Schema.Struct({ viewName: Schema.String, audienceKey: Schema.String, version: SyncVersion })),
 })
 
-export const SyncMessage = Schema.Union([RowsFrame, AudienceRefused, AudienceDropped, MutationsApplied]).pipe(
+export type LatestVersions = typeof LatestVersions.Type
+
+export const SyncMessage = Schema.Union([RowsFrame, AudienceRefused, AudienceDropped, LatestVersions]).pipe(
   Schema.toTaggedUnion("_tag"),
 )
 
 export type SyncMessage = typeof SyncMessage.Type
 
 export const SyncRequest = Schema.Struct({
-  clientId: Schema.String,
   cursors: Schema.Array(Schema.Struct({ viewName: Schema.String, audienceKey: Schema.String, cursor: SyncVersion })),
   watchedAudienceKeys: Schema.Array(Schema.String),
-  unsettledMutationIds: Schema.Array(Schema.String),
+  /** Ask for the latest versions of one view, answered with one `LatestVersions`, instead of a stream of changes. */
+  latestVersionsOf: Schema.optionalKey(Schema.String),
 })
 
 export type SyncRequest = typeof SyncRequest.Type

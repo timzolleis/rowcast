@@ -41,4 +41,4 @@ pnpm --filter rowcast-example-notes-tanstack-db test:browser
 
 It starts the server on 3211 and Vite on 5211 unless they already run, and stops what it started. It is not part of `pnpm test`.
 
-It counts the sync stream as the `/rpc` requests whose body has the `AppSync` tag and that have not finished, per tab.
+It counts the sync stream as the `/rpc` requests whose body has the `AppSync` tag and that have not finished, per tab. The short request an action sends for the latest versions does not count.
